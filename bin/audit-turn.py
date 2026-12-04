@@ -1,10 +1,10 @@
 #!/usr/bin/env python3.14
 # Copyright (C) 2026 Maxime P. DEMENTYEV
 # SPDX-License-Identifier: GPL-3.0-only
-# Post-turn audit of escalations and the final JSON result — agent-cycle project
+# Post-turn audit of escalations and the JSON result — agent-cycle project
 """Audit one queued turn of the visible Codex thread.
 
-Usage: audit-turn.py THREAD_LOG START_LINE SCHEMA OUT_DIR
+Usage: audit-turn.py [--result-file PATH] THREAD_LOG START_LINE SCHEMA OUT_DIR
 
 Reads the rollout log from START_LINE, and:
 - reports every top-level ``compacted`` record through this turn's own
@@ -16,6 +16,16 @@ Reads the rollout log from START_LINE, and:
   if the complete message parses as one strict JSON object, to
   OUT_DIR/result.json, then validates it recursively against the supported
   subset of the selected schema.
+
+With --result-file PATH, an absolute path supplied before queueing, audit
+reads the result from a regular file opened without following a final
+symlink. Its modification time must fall between the selected turn's start
+and completion, allowing one millisecond at each bound for log precision.
+Audit copies the strict JSON object's original bytes to OUT_DIR/result.json
+and reports the source, size and SHA-256. It saves the final message and
+reports its presence and byte size independently of the result. A run
+without a new result artifact clears any earlier OUT_DIR/result.json.
+The option may appear anywhere among the operands.
 Malformed operands are a one-line usage error with status 16. A selected
 project-profile configuration error has the established status 2. Otherwise,
 exit status is a bit set: 1 escalation outside the allowlist, 2 result invalid,
@@ -27,18 +37,60 @@ protocol's literal property names; a deliberately concatenated or encoded key
 is outside the audit's detectable scope and must not be used.
 """
 
+import errno
+import hashlib
 import json
 import os
 import re
 import shlex
+import stat
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codexlog
 import result_schema
 
-USAGE = "audit-turn: usage error: {detail}; usage: audit-turn.py THREAD_LOG START_LINE SCHEMA OUT_DIR"
+USAGE = (
+    "audit-turn: usage error: {detail}; usage: audit-turn.py [--result-file PATH] THREAD_LOG START_LINE SCHEMA OUT_DIR"
+)
+
+
+def parse_arguments(arguments: list[str]) -> tuple[str, int, str, str, Path | None]:
+    """Parse the optional absolute result path and four operands before any input access."""
+    operands: list[str] = []
+    result_source = None
+    tokens = iter(arguments)
+    for argument in tokens:
+        if argument != "--result-file":
+            operands.append(argument)
+            continue
+        if result_source is not None:
+            raise ValueError("--result-file specified more than once")
+        value = next(tokens, None)
+        if value is None or value.startswith("--"):
+            raise ValueError("--result-file requires PATH")
+        if not value:
+            raise ValueError("--result-file requires a non-empty PATH")
+        result_source = Path(value)
+        if not result_source.is_absolute():
+            raise ValueError("--result-file requires an absolute PATH")
+    if len(operands) != 4:
+        raise ValueError(f"expected 4 operands, got {len(operands)}")
+    log, start_text, schema_path, out = operands
+    try:
+        start = int(start_text)
+    except ValueError:
+        raise ValueError(f"START_LINE is not an integer: {start_text!r}") from None
+    return log, start, schema_path, out, result_source
+
+
+try:
+    log, start, schema_path, out, result_source = parse_arguments(sys.argv[1:])
+except ValueError as error:
+    print(USAGE.format(detail=error), file=sys.stderr)
+    sys.exit(16)
 
 try:
     PROFILE = codexlog.load_project_profile()
@@ -46,15 +98,6 @@ except codexlog.ProfileError as error:
     print(f"audit-turn: configuration error: {error}", file=sys.stderr)
     sys.exit(2)
 
-if len(sys.argv) != 5:
-    print(USAGE.format(detail=f"expected 4 operands, got {len(sys.argv) - 1}"), file=sys.stderr)
-    sys.exit(16)
-log, start_text, schema_path, out = sys.argv[1:]
-try:
-    start = int(start_text)
-except ValueError:
-    print(USAGE.format(detail=f"START_LINE is not an integer: {start_text!r}"), file=sys.stderr)
-    sys.exit(16)
 REPO = str(PROFILE.repository)
 # A per-turn extension, decided by the user for one turn only, passed as a
 # regular expression in AUDIT_EXTRA_ALLOW (e.g. the prescribed release tag).
@@ -535,7 +578,90 @@ def function_escalations(raw: object) -> tuple[list[Escalation], list[str]]:
     return [(command, workdir)], []
 
 
+class ResultFileError(ValueError):
+    """The selected file or the turn used to verify it is unavailable."""
+
+
+TurnBoundary = tuple[object, object]
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+LOG_CLOCK_TOLERANCE_NS = 1_000_000
+
+
+def timestamp_ns(value: object, event: str) -> int:
+    """Convert a timezone-aware rollout timestamp to nanoseconds exactly."""
+    try:
+        if isinstance(value, str):
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.tzinfo is not None:
+                microseconds = (timestamp - EPOCH) // timedelta(microseconds=1)
+                return microseconds * 1_000
+    except ValueError:
+        pass
+    raise ResultFileError(f"unreadable {event} timestamp")
+
+
+def turn_window(started: TurnBoundary | None, completed: TurnBoundary | None) -> tuple[int, int]:
+    """Require one matched start and completion in the selected turn."""
+    if started is None:
+        raise ResultFileError("missing task_started")
+    if completed is None:
+        raise ResultFileError("missing task_complete")
+    start_id, start_time = started
+    end_id, end_time = completed
+    if not isinstance(start_id, str) or not start_id:
+        raise ResultFileError("unreadable task_started turn_id")
+    if not isinstance(end_id, str) or not end_id:
+        raise ResultFileError("unreadable task_complete turn_id")
+    if end_id != start_id:
+        raise ResultFileError("task_complete turn_id does not match task_started")
+    beginning = timestamp_ns(start_time, "task_started")
+    end = timestamp_ns(end_time, "task_complete")
+    if end < beginning:
+        raise ResultFileError("task_complete timestamp precedes task_started")
+    return beginning, end
+
+
+def read_result_file(path: Path, beginning: int, end: int) -> bytes:
+    """Check type and freshness and read the bytes through one descriptor."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise ResultFileError("result file is absent") from None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ResultFileError("result file is a symbolic link") from None
+        if error.errno == errno.ENXIO:
+            raise ResultFileError("result file is not a regular file") from None
+        raise ResultFileError(f"result file is unreadable ({error.strerror})") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ResultFileError("result file is not a regular file")
+        if info.st_mtime_ns < beginning - LOG_CLOCK_TOLERANCE_NS:
+            raise ResultFileError("result file is older than the turn")
+        if info.st_mtime_ns > end + LOG_CLOCK_TOLERANCE_NS:
+            raise ResultFileError("result file was written after the turn")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return stream.read()
+    except OSError as error:
+        raise ResultFileError(f"result file is unreadable ({error.strerror})") from None
+    finally:
+        os.close(fd)
+
+
+def clear_result(path: Path) -> None:
+    """Remove only the prior audit artifact, including a dangling output link."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        raise ResultFileError(f"cannot remove earlier result.json ({error.strerror})") from None
+
+
 esc_bad, msgs, reviewer, turn_error = [], [], None, None
+started: TurnBoundary | None = None
+completed: TurnBoundary | None = None
+log_problem = None
+result_path = Path(out) / "result.json"
 try:
     for index, e in enumerate(codexlog.iter_records(Path(log))):
         if index < start:
@@ -570,8 +696,14 @@ try:
                 )
                 if not ok:
                     esc_bad.append(cmd)
-        if p.get("type") == "task_complete":
-            if p.get("error"):
+        if result_source is not None and e.get("type") == "event_msg" and p.get("type") == "task_started":
+            if started is not None:
+                # Another turn started before the first finished.
+                break
+            started = p.get("turn_id"), e.get("timestamp")
+        if p.get("type") == "task_complete" and (result_source is None or e.get("type") == "event_msg"):
+            completed = p.get("turn_id"), e.get("timestamp")
+            if p.get("error") and (result_source is None or started is None or started[0] == completed[0]):
                 err = p["error"]
                 turn_error = (err.get("codex_error_info") or "error", err.get("message", ""))
             # One turn only: stop at its own completion, so that a later re-audit
@@ -583,13 +715,17 @@ try:
                 c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict))
             msgs.append(c)
 except codexlog.LogError as error:
-    print(f"LOG ERROR: {error}")
-    sys.exit(8 | (1 if esc_bad else 0))
+    log_problem = str(error)
 except OSError as error:
-    print(f"LOG ERROR: {log}: cannot read ({error})")
-    sys.exit(8 | (1 if esc_bad else 0))
+    log_problem = f"{log}: cannot read ({error})"
 except UnicodeError as error:
-    print(f"LOG ERROR: {log}: invalid UTF-8 ({error})")
+    log_problem = f"{log}: invalid UTF-8 ({error})"
+if log_problem is not None:
+    print(f"LOG ERROR: {log_problem}")
+    try:
+        clear_result(result_path)
+    except ResultFileError as error:
+        print(f"audit-turn: {error}", file=sys.stderr)
     sys.exit(8 | (1 if esc_bad else 0))
 print("approvals_reviewer:", reviewer)
 if turn_error:
@@ -599,9 +735,27 @@ if turn_error:
     shown_message = display_command(str(turn_error[1])[:200])
     print(f"TURN ERROR: {shown_kind}: {shown_message}")
 final = msgs[-1] if msgs else ""
+original_bytes = None
+source_error = None
+result_text = final
+if result_source is not None:
+    print(f"final message: {'present' if msgs else 'absent'} ({len(final.encode('utf-8'))} bytes)")
+    try:
+        original_bytes = read_result_file(result_source, *turn_window(started, completed))
+        result_text = original_bytes.decode("utf-8")
+    except ResultFileError as error:
+        source_error = str(error)
+    except UnicodeDecodeError:
+        source_error = "result file is not UTF-8"
+invalid: list[str] = []
+can_write_result = True
+try:
+    clear_result(result_path)
+except ResultFileError as error:
+    invalid.append(str(error))
+    can_write_result = False
 with open(f"{out}/final-reply.md", "w", encoding="utf-8") as reply_file:
     reply_file.write(final)
-invalid: list[str] = []
 schema: dict[str, object] | None = None
 try:
     with open(schema_path, encoding="utf-8") as schema_file:
@@ -614,21 +768,39 @@ except result_schema.SchemaError as error:
     invalid.append(f"schema error: {error}")
 except Exception as error:
     invalid.append(f"schema check failed: {type(error).__name__}: {error}")
-result: dict[str, object] | None
-try:
-    result = result_schema.parse_object(final)
-except result_schema.StrictJSONError as error:
-    result = None
-    invalid.append(f"JSON does not parse: {error}")
-except Exception as error:
-    result = None
-    invalid.append(f"result parse failed: {type(error).__name__}: {error}")
-if result is not None:
+result: dict[str, object] | None = None
+if source_error is not None:
+    invalid.append(source_error)
+else:
     try:
-        with open(f"{out}/result.json", "w", encoding="utf-8") as result_file:
-            json.dump(result, result_file, indent=2)
-        if schema is not None:
-            invalid += result_schema.validate(result, schema)
+        result = result_schema.parse_object(result_text)
+    except result_schema.StrictJSONError as error:
+        invalid.append(f"JSON does not parse: {error}")
+    except Exception as error:
+        invalid.append(f"result parse failed: {type(error).__name__}: {error}")
+
+copied_file = False
+if result is not None and can_write_result:
+    try:
+        artifact = json.dumps(result, indent=2) if original_bytes is None else original_bytes
+        codexlog.atomic_write(result_path, artifact)
+        copied_file = original_bytes is not None
+    except Exception as error:
+        invalid.append(f"result check failed: {type(error).__name__}: {error}")
+        try:
+            clear_result(result_path)
+        except ResultFileError as cleanup_error:
+            invalid.append(str(cleanup_error))
+        result = None
+if result_source is not None:
+    source = json.dumps(str(result_source))
+    provenance = "unavailable"
+    if copied_file and original_bytes is not None:
+        provenance = f"{len(original_bytes)} bytes; sha256 {hashlib.sha256(original_bytes).hexdigest()}"
+    print(f"result file: {source}; {provenance}")
+if result is not None and schema is not None:
+    try:
+        invalid += result_schema.validate(result, schema)
     except Exception as error:
         invalid.append(f"result check failed: {type(error).__name__}: {error}")
 print("result:", "valid" if not invalid else "INVALID: " + "; ".join(invalid))

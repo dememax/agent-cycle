@@ -22,6 +22,11 @@ SNAPSHOT_LINE = re.compile(
 )
 ESCALATION_LINE = re.compile(r"^(?:[0-9]{2}:[0-9]{2}:[0-9]{2}|) ESCALATION (?P<result>ok |BAD) \[.*\] .*$")
 COMPACTION_LINE = re.compile(r"^COMPACTION at line (?P<line>[1-9][0-9]*) \((?P<time>[0-9]{2}:[0-9]{2}:[0-9]{2}|)\)$")
+FINAL_MESSAGE_LINE = re.compile(r"^final message: (?:absent \(0 bytes\)|present \([0-9]+ bytes\))$")
+RESULT_FILE_LINE = re.compile(
+    r'^result file: (?P<source>"(?:[^"\\]|\\.)*"); '
+    r"(?:[0-9]+ bytes; sha256 (?P<sha256>[0-9a-f]{64})|unavailable)$"
+)
 SNAPSHOT_FIELDS = ("head", "refs", "codex_refs", "status")
 
 
@@ -41,6 +46,7 @@ class Audit:
     bad: int
     result: str
     turn_error: str | None
+    result_source: str | None
     log_error: str | None
     exit_status: int | None
     compactions: tuple[str, ...]
@@ -109,7 +115,7 @@ def parse_audit(path: Path, content: str) -> Audit:
         match = re.fullmatch(r"audit exit ([0-9]+)", lines[index])
         if match is None or index + 1 != len(lines):
             raise InputError(path, "cannot parse")
-        return Audit(ok, bad, "unavailable", None, log_error, int(match.group(1)), tuple(compactions))
+        return Audit(ok, bad, "unavailable", None, None, log_error, int(match.group(1)), tuple(compactions))
 
     if index >= len(lines) or not lines[index].startswith("approvals_reviewer:"):
         raise InputError(path, "cannot parse")
@@ -118,6 +124,22 @@ def parse_audit(path: Path, content: str) -> Audit:
     turn_error = None
     if index < len(lines) and lines[index].startswith("TURN ERROR: "):
         turn_error = lines[index]
+        index += 1
+
+    result_source = None
+    if index < len(lines) and FINAL_MESSAGE_LINE.fullmatch(lines[index]):
+        index += 1
+        match = RESULT_FILE_LINE.fullmatch(lines[index]) if index < len(lines) else None
+        if match is None:
+            raise InputError(path, "cannot parse")
+        source, sha256 = match.group("source", "sha256")
+        try:
+            if not Path(json.loads(source)).is_absolute():
+                raise ValueError
+        except ValueError:
+            raise InputError(path, "cannot parse") from None
+        detail = "unavailable" if sha256 is None else f"sha256 {sha256}"
+        result_source = f"result source file {source} ({detail})"
         index += 1
 
     if index >= len(lines) or not (lines[index] == "result: valid" or lines[index].startswith("result: INVALID: ")):
@@ -134,7 +156,7 @@ def parse_audit(path: Path, content: str) -> Audit:
         index += 1
     if index != len(lines):
         raise InputError(path, "cannot parse")
-    return Audit(ok, bad, result, turn_error, None, exit_status, tuple(compactions))
+    return Audit(ok, bad, result, turn_error, result_source, None, exit_status, tuple(compactions))
 
 
 def parse_snapshot(path: Path, content: str) -> dict[str, dict[str, str]]:
@@ -288,6 +310,11 @@ def main(arguments: list[str]) -> int:
         audit_facts = f"- Audit: {total} {noun} ({audit.ok} ok, {audit.bad} BAD); result {audit.result}"
         if audit.turn_error is not None:
             audit_facts += f"; {audit.turn_error}"
+        result_source = audit.result_source
+        if result_source is None and audit.log_error is None and (turn / "final-reply.md").is_file():
+            result_source = "result source final message"
+        if result_source is not None:
+            audit_facts += f"; {result_source}"
         if audit.log_error is not None:
             audit_facts += f"; {audit.log_error}"
         audit_facts += "; exit status not recorded" if audit.exit_status is None else f"; exit {audit.exit_status}"

@@ -34,7 +34,7 @@ Habits that follow
   agent's persistent session can survive the turn, but not the end of the
   agent's sandbox, such as closing its chat. A run that must outlive the chat
   is launched outside every agent sandbox.
-- Keep reports bounded. The final message's report states results and
+- Keep reports bounded. The result's report states findings and
   points to evidence by path; the reviewer opens the evidence only when it
   needs to.
 - Renew a chat or session when its context per call grows past the

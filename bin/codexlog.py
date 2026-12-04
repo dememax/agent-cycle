@@ -22,13 +22,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def atomic_write(path: Path, content: str) -> None:
-    """Publish one UTF-8 state file by an fsynced same-directory rename."""
+def atomic_write(path: Path, content: str | bytes) -> None:
+    """Publish exact bytes or UTF-8 text by an fsynced same-directory rename."""
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp", dir=path.parent)
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(content)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content.encode("utf-8") if isinstance(content, str) else content)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)

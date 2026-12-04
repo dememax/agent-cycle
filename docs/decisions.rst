@@ -110,6 +110,15 @@ decisions remain with the downstream project.
      - active
      - The model fields in the log change or a reviewed procedure permits
        switching models in an existing chat.
+   * - RESULT-1
+     - The driver may opt in to a result file named before queueing.
+       The audit checks its turn window, copies and hashes its bytes,
+       validates the result and reports the terminal error independently.
+       Without the option, the final message supplies the result.
+     - active
+     - A reviewed procedure makes file mode the default, or verified
+       delivery of complete final messages supports using them as the sole
+       result source again.
    * - RUFF-17
      - The cycle's maintained repositories pin and validate with the host's
        Ruff 0.17.3 after a coordinated compatibility review.

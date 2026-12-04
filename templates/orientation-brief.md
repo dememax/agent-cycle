@@ -16,14 +16,17 @@ durable state records from which the next action is reconstructed.
 role, escalation boundary, RED/GREEN and validation protocol, stop
 conditions, read-scope rule and next `<work-item>`.
 
-**4. Rules.** Read-only: create, modify or delete no file; make no commit or
-escalation. Do not search outside the named scope. Put contradictions in
+**4. Rules.** The result path is the only permitted write. Make no commit
+or escalation. Keep searches within the named scope. Put contradictions in
 findings and stop with `needs_user` on a blocker.
 
-**5. Final message.** Return exactly one JSON object matching
-`<pinned-tools>/schemas/review-result-v1.json`, with `reviewed`
-`orientation`. Name `<project>`, `<base>` and the next work item in the
-report.
+**5. Result.** Write exactly one JSON object matching
+`<pinned-tools>/schemas/review-result-v1.json` to `<result-path>`.
+The driver supplies an absolute path unique to this turn, absent at queue
+time and writable by the implementer. Set `reviewed` to `orientation`.
+Name `<project>`, `<base>` and the next work item in the report. Check the
+JSON from that file without printing its contents through a tool. End with
+a one-line receipt naming `<result-path>`.
 
 **Compaction (`COMPACTION/D1`, permanent).** If your context is compacted during this turn: stop at the next safe boundary (never between writing a RED and confirming its failure, and never inside a commit); re-read this brief, the repository rules, the result schema, every governing contract named here, and the current evidence. In an implementation turn, also re-read the full diff from the base, `git status`, `git log --oneline BASE..HEAD`, and the RED predicates, and rerun the focused tests and full validation before any further commit. Then finish the turn and renew the chat before another turn. A second compaction in the turn, or any gap the re-read cannot close, means stop: `blocked` in an implementation turn, `needs_user` in a review turn, naming it. In `report`, include a **Compactions** heading: `none`, or for each compaction what you were doing, what you re-read and what you re-ran.
 

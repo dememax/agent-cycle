@@ -81,8 +81,8 @@ They do not imply that its guards are a security boundary.
       public repository under the person's selected state directory.
 
    schemas/implementation-result-v1.json
-      The versioned final-message contract for implementation and exact-
-      exception turns.
+      The versioned result contract for implementation and exact-exception
+      turns.
 
    sentinel
       The fixed first message that identifies an implementer chat. The

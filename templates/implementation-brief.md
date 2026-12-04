@@ -17,16 +17,21 @@ work is next. Distinguish verified facts from proposals and decisions.
 pair or reason no RED applies, and the validation and publication-content
 checks. Name exact test nodes and expected failure kinds when known.
 
-**4. Rules.** Limit reads and writes explicitly. Unless this brief says
+**4. Rules.** Limit reads and writes explicitly and include the result
+path in the write scope. Unless this brief says
 otherwise, escalation is only `git add` and `git commit`, in `<repository>`;
 there is no amend, history operation, tag, push, fetch, clone or network.
 Commit messages use a file and the required co-author trailer. Stop on an
 incident; request the person's decision for scope, priority or release.
 
-**5. Final message.** Return exactly one JSON object matching
-`<pinned-tools>/schemas/implementation-result-v1.json`. Use work item
-`<work-item>`, base `<base>`, and report the commits, RED evidence,
-validation, omissions and the three interpretation-transparency lists.
+**5. Result.** Write exactly one JSON object matching
+`<pinned-tools>/schemas/implementation-result-v1.json` to `<result-path>`.
+The driver supplies an absolute path unique to this turn, absent at queue
+time and writable by the implementer. Use work item `<work-item>`, base
+`<base>`, and report the commits, RED evidence, validation, omissions and
+the three interpretation-transparency lists. Check the JSON from that file
+without printing its contents through a tool. End with a one-line receipt
+naming `<result-path>`.
 
 **Compaction (`COMPACTION/D1`, permanent).** If your context is compacted during this turn: stop at the next safe boundary (never between writing a RED and confirming its failure, and never inside a commit); re-read this brief, the repository rules, the result schema, every governing contract named here, and the current evidence. In an implementation turn, also re-read the full diff from the base, `git status`, `git log --oneline BASE..HEAD`, and the RED predicates, and rerun the focused tests and full validation before any further commit. Then finish the turn and renew the chat before another turn. A second compaction in the turn, or any gap the re-read cannot close, means stop: `blocked` in an implementation turn, `needs_user` in a review turn, naming it. In `report`, include a **Compactions** heading: `none`, or for each compaction what you were doing, what you re-read and what you re-ran.
 

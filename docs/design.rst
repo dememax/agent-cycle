@@ -32,8 +32,8 @@ Principles
 ************
 
 1. Files and Git are authoritative. What an agent reports is a list of
-   claims to verify, never state. A final message must be one JSON object
-   in its schema's shape; the audit checks that shape mechanically, and
+   claims to verify, never state. A turn's result must be one JSON object
+   in its schema's shape. The audit checks that shape mechanically, and
    the reviewer verifies its claims (Contracts, below).
 2. No conclusion on its author's word. The implementer's commits are
    reviewed by the driver, and the driver's plans and verdicts by the
@@ -60,7 +60,7 @@ Principles
 Contracts
 ***********
 
-Every turn ends with exactly one JSON object, and nothing around it.
+Every turn supplies a result as exactly one JSON object.
 
 - ``schemas/implementation-result-v1.json``, for a work turn:
 
@@ -84,9 +84,17 @@ Every turn ends with exactly one JSON object, and nothing around it.
 A review turn has no ``blocked``: its stop is ``needs_user`` with a
 ``blocker`` finding that names the condition.
 
-The audit requires the complete final message, apart from surrounding
-whitespace, to be one JSON object. It rejects duplicate keys and non-finite
-numbers, then recursively validates the object against the selected schema.
+The driver can opt in to file mode by naming a result path before the turn
+and passing it to the audit. The implementer writes and checks the result
+there and sends a one-line receipt. The result file remains available when
+a service-side check ends the turn without delivering its final message.
+The audit checks that the file belongs to this turn, copies its exact
+bytes and reports any terminal error independently of the result verdict
+(:doc:`turn`). By default the audit reads the complete final message.
+
+Either source must contain one JSON object, allowing surrounding
+whitespace. The audit rejects duplicate keys and non-finite numbers,
+then recursively validates the object against the selected schema.
 Its JSON Schema subset is exactly ``type``, ``enum``, ``required``,
 ``properties``, ``additionalProperties: false``, ``items`` and ``anyOf``;
 an unimplemented keyword anywhere in the schema makes the audit refuse it.

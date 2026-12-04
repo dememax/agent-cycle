@@ -91,7 +91,7 @@ The brief contract
 ********************
 
 Every prompt records status, context, the complete work item, rules and the
-final-message contract. It names the base, read and write scope, permitted
+result contract. It names the base, read and write scope, permitted
 escalations, expected RED failures, validation, stop conditions and the
 selected schema from the approved pinned tool copy. A list entry that is
 evidence is identified by its exact spelling or line range, not by a pattern
@@ -134,7 +134,14 @@ Before the turn
    - the verdict on the previous turn, with what the driver reproduced;
    - the work item and its requirement;
    - the escalation rule and the stop conditions;
-   - the schema the final message must match, with the fields to fill.
+   - the schema the result must match, with the fields to fill;
+   - for a result-file audit, the absolute result path and the instruction
+     to end with a one-line receipt naming that path.
+
+   Choose a path unique to the turn, absent at queue time and writable by
+   the implementer. The implementation, review and orientation templates
+   use the result file. The exact-command exception template delivers its
+   result in the final message.
 
 **********
 Queueing
@@ -162,8 +169,9 @@ An absent key is completed from
 ``workspace_roots``, ``reasoning_effort`` supplies ``effort``, and the other
 names are unchanged. For the queue, the latest context uses the latest
 settings event anywhere in the log. A value found in neither source is
-unknown and always refuses. A stored baseline with a missing or null
-stopping key is malformed and also refuses.
+unknown and always refuses. Two unknown values never compare equal. A
+stored baseline with a missing or null stopping key is malformed and also
+refuses.
 
 The queue compares settings recorded in ``thread_settings_applied`` after
 the latest ``turn_context`` against the same baseline. The settings use
@@ -202,33 +210,63 @@ After the turn
 
 1. Wait until the log shows the turn's ``task_complete``. Watch for
    the usage limits while waiting.
-2. Audit: ``bin/audit-turn.py THREAD_LOG START_LINE SCHEMA TURN_DIR``.
-   A missing operand or non-integer ``START_LINE`` is a one-line usage error
-   with status 16. A selected project-profile configuration error retains
-   status 2; neither case is part of the audit bit set below.
+2. Audit using
+   ``bin/audit-turn.py [--result-file PATH] THREAD_LOG START_LINE SCHEMA TURN_DIR``.
+   Supply the path named in the brief, independently of any receipt. The
+   option may appear anywhere among the operands, once, with a non-empty
+   absolute path. Malformed arguments give one usage line and status 16
+   before reading any inputs. A selected project-profile configuration
+   error retains status 2. These two statuses are separate from the audit
+   bits below.
+
+   File mode requires a readable start and completion with matching turn
+   IDs. The audit opens the result once without following a symbolic link
+   at the final path component. It checks the opened file's regular type
+   and modification time and reads its UTF-8 bytes from that file. The time
+   must fall between the turn's ``task_started`` and ``task_complete`` log
+   timestamps, allowing one millisecond at each bound for log precision.
+   The lower bound catches an earlier turn's file, and the upper bound
+   catches a rewrite after completion.
+
+   When the file parses as one strict JSON object, the audit copies its
+   exact bytes to ``result.json`` and prints
+   ``result file: "PATH"; N bytes; sha256 HEX`` before validating the
+   object against the selected schema. An unavailable copy produces
+   ``result file: "PATH"; unavailable``. The path is encoded as a JSON
+   string. File mode saves the final message in ``final-reply.md`` as usual
+   and reports ``final message: present (N bytes)`` or
+   ``final message: absent (0 bytes)``. The file alone supplies the result
+   in this mode. With the option omitted, the audit extracts the strict
+   JSON object from the final message.
+
    For every top-level ``compacted`` record after ``START_LINE`` and through
    this turn's ``task_complete``, it prints ``COMPACTION at line N
    (HH:MM:SS)``. A compaction does not change the exit status. The status is a
    set of bits: 1 for an escalation outside the allowlist, or one it cannot
    parse unambiguously within its scope
-   (:doc:`design`, Guards); 2 for a final message that is not exactly one
-   strict JSON object, whose object fails recursive schema validation, or
-   whose schema uses an unsupported keyword (:doc:`design`, Contracts); 4
-   for a turn that ended on an error, such as a usage limit; 8 for a rollout
+   (:doc:`design`, Guards); 2 for a failed result check, including file
+   checks, strict JSON parsing, schema validation and unsupported schema
+   keywords (:doc:`design`, Contracts); 4 for a turn that ended on an
+   error, such as a usage limit; 8 for a rollout
    log record that is blank, malformed, not an object or unfinished when
    consumed, for invalid UTF-8, or for a log that cannot be read. On a log
    error it prints any escalation lines already established, then exactly
    one ``LOG ERROR: DETAIL`` line. It preserves an already established bit
-   1, does not infer bits 2 or 4, and writes neither ``final-reply.md`` nor
-   ``result.json``. Otherwise, it always writes ``final-reply.md``, and
-   ``result.json`` only when the complete message parses as one JSON object.
+   1 and writes no new reply or result. Otherwise, it reports
+   ``result: valid`` or ``result: INVALID: DETAIL``. A terminal error
+   produces ``TURN ERROR: KIND: MESSAGE`` and bit 4 independently of
+   the result verdict. A valid file and a cut final message with a terminal
+   error can therefore produce bit 4 alone. Both modes clear any prior
+   ``result.json`` when the run produces no result artifact.
+
    Save its standard output in ``audit.txt``, then append ``audit exit N``
    with the command's exit status; the record generator never infers it. The
    record generator accepts the normal audit grammar or the early log-error
    grammar (established escalation and compaction lines, one ``LOG ERROR:
    DETAIL`` line and the saved exit), and preserves the compactions, error and
-   status in the factual record. A malformed compaction line is a parse
-   failure.
+   status in the factual record. It records file provenance or the saved
+   final message as the result source beside the turn error. A malformed
+   compaction line is a parse failure.
    Displayed commands, working directories and turn errors escape control and
    Unicode line separators, so each fact occupies one output line. Commands
    are tokenized as shell syntax; other operators, redirections and expansions
@@ -351,9 +389,10 @@ The turn directory
    * - ``finished``
      - when the turn completed
    * - ``audit.txt``, ``final-reply.md``, ``result.json``
-     - the audit's standard output followed by ``audit exit N``, and the final
-       message; ``result.json`` only when the complete message parses as one
-       JSON object; ``audit.txt`` can instead end after the strict reader's one
-       log-error line and saved exit
+     - the audit's standard output, including file provenance in file mode,
+       followed by ``audit exit N``; the saved final message; the result
+       object, copied byte for byte in file mode. A log failure produces a
+       log-error line and the saved exit. A run without a new result
+       clears any earlier result artifact.
    * - ``usage.json``, ``usage-row.txt``
      - both agents' usage and the renewal facts for the turn

@@ -83,7 +83,7 @@ the authoritative tool versions are in
 |---|---|
 | `bin/codex-identify-thread.py` | Identify a new visible Codex chat by its first message, fail-closed, check its effective profile, require explicit acceptance of a changed CLI version, and record that version |
 | `bin/codex-queue-turn.sh` | Queue one turn into the single active chat under a lock, enforcing its profile and CLI-version anchors; implemented in `codex-queue-turn.py` |
-| `bin/audit-turn.py` | After a turn: list escalated commands, require the final message to be one strict JSON object, and validate it recursively against a result schema |
+| `bin/audit-turn.py` | After a turn: list escalated commands and validate one strict JSON object from the final message or an opt-in, turn-bound result file |
 | `bin/github-snapshot.sh` | Snapshot the HEAD, refs and status of each repository under `~/github/*/` and `~/github/*/*/`, failing closed on an incomplete Git query |
 | `bin/turn-usage.py` | One turn's usage and renewal facts for both agents; the rollout is read strictly through that turn's completion, and an optional previous turn is read-only |
 | `bin/read-section.py` | Read one Markdown or reStructuredText section exactly, refusing missing or ambiguous headings and invalid inputs |
@@ -94,7 +94,7 @@ the authoritative tool versions are in
 | `tools/check-public.sh` | Fail closed on protected patterns in the content and metadata a push would publish |
 | `tools/pre-push` | Tracked Git hook that applies the public-content gate to proposed ref updates |
 | `tools/install-gate.sh` | Install the gate from a selected commit into an external, versioned directory |
-| `schemas/*.json` | The implementer's and the reviewer's final-message contracts |
+| `schemas/*.json` | The implementer's and the reviewer's result contracts |
 
 Run state (the active-chat record, the turn directories, the evidence)
 lives outside the repository, in `~/.local/state/agent-cycle/<project>/`.
