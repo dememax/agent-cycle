@@ -28,9 +28,10 @@ visibly started the new turn, so two drivers cannot both queue. Refuses
   the same turn_id);
 - no earlier submission is pending (pending.json from a queue whose turn
   never started);
-- the latest turn_context equals the recorded profile_baseline on every
-  current stopping key. A setting changed in the panel after the last turn
-  cannot be seen until a turn records it; the following queue check sees it;
+- the latest effective turn profile matches the recorded profile_baseline.
+  The latest value supplied for each stopping key by thread_settings_applied
+  after the last turn_context also matches the baseline. This catches panel
+  changes that the log records before a new turn starts;
 - TURN_DIR/prompt.md starts with "[S0 DRIVER: Claude Code]".
 
 Before submitting it writes pending.json atomically and fsyncs it and its
@@ -169,7 +170,10 @@ def check(
         for key in legacy_baseline:
             print(f"ignored obsolete legacy profile key: {key}")
         latest, _sources = codexlog.latest_effective_profile(recs)
-        drift = [k for k in codexlog.STOPPING_KEYS if latest[k] != baseline[k]]
+        later = codexlog.stopping_settings_after_latest_context(recs)
+        drift = [
+            k for k in codexlog.STOPPING_KEYS if latest[k] != baseline[k] or (k in later and later[k] != baseline[k])
+        ]
         if drift:
             return None, "profile drift on: " + ", ".join(drift)
     except (codexlog.LogError, OSError, KeyError) as error:

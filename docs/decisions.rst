@@ -85,7 +85,9 @@ decisions remain with the downstream project.
    * - LOGFMT-1
      - A stopping key absent from ``turn_context`` is completed from the
        applicable ``thread_settings_applied`` event; an unknown key always
-       refuses rather than comparing equal.
+       refuses rather than comparing equal. Before submission or CLI
+       re-anchoring, the queue also compares the latest settings value for
+       each stopping key supplied after the latest context with the baseline.
      - active
      - The Codex generated-log format or stopping-key set changes.
    * - CLIVER-1

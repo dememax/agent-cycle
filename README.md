@@ -236,10 +236,12 @@ and unreadable files are configuration errors. The stateful tools refuse with
 exit status 2 before writing anything. `AGENT_CYCLE_REPO`, `AGENT_CYCLE_STATE`
 and `S0_STATE_DIR` are retired and must be unset.
 
-The queue refuses an active-chat record that belongs to another repository.
+The queue refuses an active-chat record that belongs to another repository
+and checks settings events after the last turn context for profile drift.
 A project's first chat can be identified against a chat of another project:
 its settings are compared after moving that chat's repository paths to the
-profile's repository, and must otherwise be identical. The identifier, queue
+profile's repository. A model switch requires an explicit acceptance at
+renewal. All other stopping settings must match. The identifier, queue
 and audit load the same profile at startup; the log reader, snapshot, usage
 report, result-schema reader and push-gate tools do not require one.
 

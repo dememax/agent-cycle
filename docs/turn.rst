@@ -151,17 +151,27 @@ takes an exclusive lock and refuses unless:
 - the latest effective profile equals the recorded profile on the eleven
   stopping keys (working directory, approvals, sandbox, permissions, model,
   effort, collaboration mode and the rest);
+- the latest value supplied for each stopping key by a settings event
+  after the latest context also equals the baseline;
 - the executable's CLI version equals the active record's anchor;
 - ``prompt.md`` starts with the driver header.
 
-An effective profile starts with a ``turn_context``. A stopping key present
-there always wins. An absent key is completed from
+An effective turn profile starts with the values in ``turn_context``.
+An absent key is completed from
 ``thread_settings_applied``: ``runtime_workspace_roots`` supplies
 ``workspace_roots``, ``reasoning_effort`` supplies ``effort``, and the other
 names are unchanged. For the queue, the latest context uses the latest
 settings event anywhere in the log. A value found in neither source is
-unknown and always refuses; two unknowns never compare equal. A stored
-baseline with a missing or null stopping key is malformed and also refuses.
+unknown and always refuses. A stored baseline with a missing or null
+stopping key is malformed and also refuses.
+
+The queue compares settings recorded in ``thread_settings_applied`` after
+the latest ``turn_context`` against the same baseline. The settings use
+the same key mapping as profile completion. A panel change recorded there
+can therefore stop queueing before the next turn. Opening the panel can
+also write these events, and equal values pass the check. A model change
+requires renewal, as described in :doc:`renewal`.
+
 One upstream setting no longer exists. A baseline written before its removal
 may carry that one legacy key; queueing normalizes it on read and reports that
 it was ignored. Any other extra key, or a null legacy value, is malformed.

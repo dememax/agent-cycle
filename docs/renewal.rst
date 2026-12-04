@@ -200,8 +200,9 @@ A new implementer chat
 3. It compares the settings with the old chat's on the eleven stopping
    keys. The new chat's effective profile uses its initial ``turn_context``
    and only a ``thread_settings_applied`` event inside that initial turn. The
-   old chat uses its latest context and latest settings event. Context values
-   take precedence, and every stopping key must be known. The identifier
+   old chat uses its latest context with its latest settings event filling
+   absent keys. A model in that context remains the comparison value after
+   a panel adjustment. Every stopping key must be known. The identifier
    prints each new value's source. Unknown keys and unaccepted differences
    stop identification. When the effective model changes, the driver can
    rerun with ``--accept-model MODEL``, where ``MODEL`` must equal the

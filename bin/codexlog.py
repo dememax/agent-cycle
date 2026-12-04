@@ -415,6 +415,22 @@ def latest_effective_profile(recs: list[dict[str, Any]]) -> tuple[dict[str, Any]
     return _effective_profile(context, settings)
 
 
+def stopping_settings_after_latest_context(recs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the latest non-null value supplied for each stopping key after the last context."""
+    values: dict[str, Any] = {}
+    for index in reversed(range(len(recs))):
+        record = recs[index]
+        if record.get("type") == "turn_context":
+            break
+        settings = _thread_settings(record, index)
+        if settings is not None:
+            for key in STOPPING_KEYS:
+                value = settings.get(THREAD_SETTINGS_KEYS.get(key, key))
+                if value is not None:
+                    values.setdefault(key, value)
+    return values
+
+
 def initial_effective_profile(recs: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str]]:
     """The first context, completed only by settings inside its initial turn."""
     context, settings = _profile_inputs(recs, initial=True)
