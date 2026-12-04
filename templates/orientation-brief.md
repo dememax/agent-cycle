@@ -20,7 +20,7 @@ conditions, read-scope rule and next `<work-item>`.
 or escalation. Keep searches within the named scope. Put contradictions in
 findings and stop with `needs_user` on a blocker.
 
-**5. Result.** Write exactly one JSON object matching
+**5. Final message.** Write exactly one JSON object matching
 `<pinned-tools>/schemas/review-result-v1.json` to `<result-path>`.
 The driver supplies an absolute path unique to this turn, absent at queue
 time and writable by the implementer. Set `reviewed` to `orientation`.

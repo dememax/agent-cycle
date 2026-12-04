@@ -20,7 +20,7 @@ documented scope limit.
 or escalation. Name the complete read scope. Stop on an incident, and
 use `needs_user` for a blocker or a decision reserved to the person.
 
-**5. Result.** Write exactly one JSON object matching
+**5. Final message.** Write exactly one JSON object matching
 `<pinned-tools>/schemas/review-result-v1.json` to `<result-path>`.
 The driver supplies an absolute path unique to this turn, absent at queue
 time and writable by the implementer. Set `reviewed` to `<work-item>`.

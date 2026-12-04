@@ -24,7 +24,7 @@ there is no amend, history operation, tag, push, fetch, clone or network.
 Commit messages use a file and the required co-author trailer. Stop on an
 incident; request the person's decision for scope, priority or release.
 
-**5. Result.** Write exactly one JSON object matching
+**5. Final message.** Write exactly one JSON object matching
 `<pinned-tools>/schemas/implementation-result-v1.json` to `<result-path>`.
 The driver supplies an absolute path unique to this turn, absent at queue
 time and writable by the implementer. Use work item `<work-item>`, base
