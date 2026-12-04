@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from typing import TYPE_CHECKING
 
 import pytest
 
 from .conftest import PYTHON, ROOT, IsolatedEnvironment
-from .rollout import record, task_complete, write_records
+from .rollout import record, task_complete, task_started, write_records
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -135,6 +137,230 @@ def test_command_line_errors_are_one_line_usage_failures(
     assert result.stderr.startswith("audit-turn: usage error:")
     assert result.stderr.count("\n") == 1
     assert not (tmp_path / "generated-output").exists()
+
+
+RESULT_START = "2040-01-01T00:00:00.123Z"
+RESULT_END = "2040-01-01T00:00:02.456Z"
+RESULT_START_NS = 2_208_988_800_123_000_000
+RESULT_END_NS = 2_208_988_802_456_000_000
+RESULT_BYTES = b' {\r\n  "status" : "ok"\r\n}\r\n'
+
+
+def result_file_turn() -> list[dict[str, object]]:
+    """Make one selected turn with millisecond timestamps from the log clock."""
+    return [
+        task_started("turn-audit") | {"timestamp": RESULT_START},
+        task_complete("turn-audit") | {"timestamp": RESULT_END},
+    ]
+
+
+def write_result_file(path: Path, data: bytes = RESULT_BYTES, *, modified: int = RESULT_START_NS) -> None:
+    """Write generated result bytes and set their exact fixture time."""
+    path.write_bytes(data)
+    os.utime(path, ns=(modified, modified))
+
+
+def prepare_result_audit(
+    tmp_path: Path, records: list[dict[str, object]], *, stale_artifact: bool = False
+) -> tuple[Path, Path, Path]:
+    """Create the generated input log, schema and output directory."""
+    log, schema, output = tmp_path / "rollout.jsonl", tmp_path / "schema.json", tmp_path / "output"
+    write_records(log, records)
+    write_schema(schema)
+    output.mkdir()
+    if stale_artifact:
+        (output / "result.json").write_bytes(b'{"generated":"earlier audit"}\n')
+    return log, schema, output
+
+
+@pytest.mark.parametrize(
+    ("options", "detail"),
+    [
+        (("--result-file",), "--result-file requires PATH"),
+        (("--result-file", "--result-file"), "--result-file requires PATH"),
+        (("--result-file", ""), "--result-file requires a non-empty PATH"),
+        (("--result-file", "relative.json"), "--result-file requires an absolute PATH"),
+        (("--result-file", "PATH", "--result-file", "PATH"), "--result-file specified more than once"),
+    ],
+    ids=["missing", "option-as-value", "empty", "relative", "duplicate"],
+)
+def test_result_file_usage(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, options: tuple[str, ...], detail: str
+) -> None:
+    """Syntax errors take precedence over profile and input reads."""
+    log, schema, output = prepare_result_audit(tmp_path, result_file_turn(), stale_artifact=True)
+    args = [str(tmp_path / "source.json") if value == "PATH" else value for value in options]
+
+    result = isolated_env.run(
+        [PYTHON, "-I", AUDIT, log, "0", schema, output, *args], unset_env=("AGENT_CYCLE_PROFILE",)
+    )
+
+    assert result.returncode == 16
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"audit-turn: usage error: {detail}; usage: audit-turn.py "
+        "[--result-file PATH] THREAD_LOG START_LINE SCHEMA OUT_DIR\n"
+    )
+    assert {path.name for path in output.iterdir()} == {"result.json"}
+    assert (output / "result.json").read_bytes() == b'{"generated":"earlier audit"}\n'
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["cut", "receipt"])
+def test_result_file_audits_bytes_independent_of_final_message(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, cut: bool
+) -> None:
+    """The schema verdict is independent of the final text and the turn error."""
+    start, complete = result_file_turn()
+    receipt = "Result written to the named path. ✓"
+    if cut:
+        complete = record(
+            "event_msg",
+            {
+                "type": "task_complete",
+                "turn_id": "turn-audit",
+                "error": {"codex_error_info": "simulated_failure", "message": "cut final message"},
+            },
+        ) | {"timestamp": RESULT_END}
+    previous = task_complete("turn-before")
+    records = [previous, start, *([] if cut else [assistant_message(receipt)]), complete, assistant_message("later")]
+    log, schema, output = prepare_result_audit(tmp_path, records, stale_artifact=True)
+    source = tmp_path / 'result "generated".json'
+    write_result_file(source, modified=RESULT_END_NS + 1_000_000)
+
+    result = isolated_env.run([PYTHON, "-I", AUDIT, log, "--result-file", source, "1", schema, output])
+
+    assert result.returncode == (4 if cut else 0), result.stderr
+    diagnostic = json.dumps(str(source))
+    expected_artifact = (
+        f"result file: {diagnostic}; {len(RESULT_BYTES)} bytes; sha256 {hashlib.sha256(RESULT_BYTES).hexdigest()}"
+    )
+    expected_final = (
+        "final message: absent (0 bytes)" if cut else f"final message: present ({len(receipt.encode())} bytes)"
+    )
+    assert result.stdout.splitlines() == [
+        "approvals_reviewer: None",
+        *(["TURN ERROR: simulated_failure: cut final message"] if cut else []),
+        expected_final,
+        expected_artifact,
+        "result: valid",
+    ]
+    assert (output / "result.json").read_bytes() == RESULT_BYTES
+    assert (output / "final-reply.md").read_text(encoding="utf-8") == ("" if cut else receipt)
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("absent", "result file is absent"),
+        ("link", "result file is a symbolic link"),
+        ("directory", "result file is not a regular file"),
+        ("fifo", "result file is not a regular file"),
+        ("unreadable", "result file is unreadable"),
+        ("stale", "result file is older than the turn"),
+        ("later", "result file was written after the turn"),
+        ("not-utf8", "result file is not UTF-8"),
+        ("not-object", "JSON does not parse: top-level JSON value is not an object"),
+        ("duplicate-key", "JSON does not parse: duplicate key 'status'"),
+        ("schema-invalid", "status:"),
+    ],
+)
+def test_result_file_refusals(isolated_env: IsolatedEnvironment, tmp_path: Path, case: str, reason: str) -> None:
+    """Each check refuses with bit 2 and a reason, even with valid final JSON."""
+    started, complete = result_file_turn()
+    log, schema, output = prepare_result_audit(tmp_path, [started, assistant_message(VALID_RESULT), complete])
+    source = tmp_path / "result-source.json"
+    if case == "link":
+        target = tmp_path / "regular.json"
+        write_result_file(target)
+        source.symlink_to(target)
+    elif case == "directory":
+        source.mkdir()
+    elif case == "fifo":
+        os.mkfifo(source)
+    elif case == "unreadable":
+        write_result_file(source)
+        source /= "missing.json"
+    elif case != "absent":
+        data = {
+            "not-utf8": b'{"status":"\xff"}',
+            "not-object": b"[1]\n",
+            "duplicate-key": b'{"status":"ok","status":"ok"}\n',
+            "schema-invalid": b' {"status":"generated failure"}\n',
+        }.get(case, RESULT_BYTES)
+        modified = {
+            "stale": RESULT_START_NS - 1_000_001,
+            "later": RESULT_END_NS + 1_000_001,
+        }.get(case, RESULT_START_NS)
+        write_result_file(source, data, modified=modified)
+
+    result = isolated_env.run([PYTHON, "-I", AUDIT, log, "0", schema, output, "--result-file", source])
+
+    assert result.returncode == 2, result.stderr
+    assert "result: INVALID: " in result.stdout
+    assert reason in result.stdout
+    if case == "schema-invalid":
+        assert (output / "result.json").read_bytes() == data
+        assert f"sha256 {hashlib.sha256(data).hexdigest()}" in result.stdout
+    else:
+        assert f"result file: {json.dumps(str(source))}; unavailable\n" in result.stdout
+        assert not (output / "result.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("missing-start", "missing task_started"),
+        ("missing-complete", "missing task_complete"),
+        ("bad-start", "unreadable task_started timestamp"),
+        ("bad-complete", "unreadable task_complete timestamp"),
+        ("wrong-turn", "task_complete turn_id does not match task_started"),
+        ("reversed", "task_complete timestamp precedes task_started"),
+    ],
+)
+def test_result_file_requires_own_turn_window(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, case: str, reason: str
+) -> None:
+    """Only a readable, matching start and completion can anchor a result."""
+    started, complete = result_file_turn()
+    if case == "wrong-turn":
+        complete = task_complete("turn-other") | {"timestamp": RESULT_END}
+    if case == "reversed":
+        complete["timestamp"] = "2039-12-31T23:59:59Z"
+    if case == "bad-start":
+        started.pop("timestamp")
+    if case == "bad-complete":
+        complete["timestamp"] = "2040-01-01T00:00:02.456"
+    records = [
+        *([] if case == "missing-start" else [started]),
+        assistant_message(VALID_RESULT),
+        *([] if case == "missing-complete" else [complete]),
+    ]
+    log, schema, output = prepare_result_audit(tmp_path, records)
+    source = tmp_path / "source.json"
+    write_result_file(source, modified=RESULT_START_NS - 1_000_000)
+
+    result = isolated_env.run([PYTHON, "-I", AUDIT, "--result-file", source, log, "0", schema, output])
+
+    assert result.returncode == 2, result.stderr
+    assert f"result: INVALID: {reason}" in result.stdout
+    assert not (output / "result.json").exists()
+
+
+@pytest.mark.parametrize("file_mode", [False, True], ids=["message", "file"])
+@pytest.mark.parametrize("log_error", [False, True], ids=["no-result", "log-error"])
+def test_audit_clears_stale_result_artifact(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, file_mode: bool, log_error: bool
+) -> None:
+    """Neither a missing result nor a failed log read leaves an earlier artifact."""
+    log, schema, output = prepare_result_audit(tmp_path, result_file_turn(), stale_artifact=True)
+    if log_error:
+        log.unlink()
+    options = ["--result-file", str(tmp_path / "absent.json")] if file_mode else []
+
+    result = isolated_env.run([PYTHON, "-I", AUDIT, log, "0", schema, output, *options])
+
+    assert result.returncode == (8 if log_error else 2), result.stderr
+    assert not (output / "result.json").exists()
 
 
 def implementation_result(*, red: object = None) -> dict[str, object]:

@@ -163,6 +163,34 @@ def test_invalid_result_bad_escalation_and_turn_error(tmp_path: Path) -> None:
     assert "- result.json: absent\n" in result.stdout.decode()
 
 
+@pytest.mark.parametrize("source_kind", ["file", "unavailable-file", "message"])
+def test_turn_record_reports_result_source(tmp_path: Path, source_kind: str) -> None:
+    """Record the source next to the terminal error and retain the saved verdict."""
+    source = json.dumps(str(tmp_path / 'result "source".json'))
+    digest = "d" * 64
+    audit = "approvals_reviewer: auto_review\nTURN ERROR: simulated_failure: cut final message\n"
+    verdict, status = "valid", 4
+    if source_kind == "file":
+        audit += f"final message: absent (0 bytes)\nresult file: {source}; 23 bytes; sha256 {digest}\n"
+        expected_source = f"result source file {source} (sha256 {digest})"
+    elif source_kind == "unavailable-file":
+        audit += f"final message: absent (0 bytes)\nresult file: {source}; unavailable\n"
+        verdict, status = "INVALID: result file is absent", 6
+        expected_source = f"result source file {source} (unavailable)"
+    else:
+        expected_source = "result source final message"
+    turn = create_turn(tmp_path, audit=f"{audit}result: {verdict}\naudit exit {status}\n")
+    (turn / "final-reply.md").write_text('{"status":"ok"}' if source_kind == "message" else "", encoding="utf-8")
+
+    result = run_record(turn)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        f"- Audit: 0 escalations (0 ok, 0 BAD); result {verdict}; "
+        f"TURN ERROR: simulated_failure: cut final message; {expected_source}; exit {status}\n"
+    ) in result.stdout.decode()
+
+
 @pytest.mark.parametrize(
     ("escalation", "expected_count"),
     [
