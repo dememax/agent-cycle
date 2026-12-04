@@ -80,14 +80,15 @@ They do not imply that its guards are a security boundary.
       Project-specific active-chat, turn and evidence data stored outside this
       public repository under the person's selected state directory.
 
-   sentinel
-      The fixed first message that identifies an implementer chat. The
-      active-thread record preserves it, and the queue requires the chat's
-      initial completed turn to contain the same message.
-
    schemas/implementation-result-v1.json
       The versioned final-message contract for implementation and exact-
       exception turns.
+
+   sentinel
+      The fixed first message that identifies an implementer chat. The
+      active-thread record preserves it. The queue requires the initial
+      composer message to equal the sentinel apart from trailing newlines,
+      with that message in a completed turn.
 
    templates/
       The versioned material sources for orientation, implementation, review
