@@ -57,9 +57,12 @@ def escalated_function_call(command: str, workdir: str) -> dict[str, object]:
     )
 
 
-def assistant_message(text: str | list[dict[str, str]]) -> dict[str, object]:
-    """Build an assistant response item eligible as the final message."""
-    return record("response_item", {"type": "message", "role": "assistant", "content": text})
+def assistant_message(text: str | list[dict[str, str]], *, phase: str | None = None) -> dict[str, object]:
+    """Build a generated assistant message with optional phase metadata."""
+    payload: dict[str, object] = {"type": "message", "role": "assistant", "content": text}
+    if phase is not None:
+        payload["phase"] = phase
+    return record("response_item", payload)
 
 
 def write_schema(path: Path) -> None:
@@ -246,6 +249,81 @@ def test_result_file_audits_bytes_independent_of_final_message(
     ]
     assert (output / "result.json").read_bytes() == RESULT_BYTES
     assert (output / "final-reply.md").read_text(encoding="utf-8") == ("" if cut else receipt)
+
+
+@pytest.mark.parametrize(
+    ("messages", "answer", "cut"),
+    [
+        pytest.param([("Progress note", "commentary")], None, True, id="commentary-only-cut"),
+        pytest.param(
+            [("Progress note", "commentary"), ("Done ✓", "final_answer")], "Done ✓", False, id="final-after-commentary"
+        ),
+        pytest.param([("Draft", None), ("Legacy answer", None)], "Legacy answer", False, id="legacy-no-phases"),
+        pytest.param(
+            [("Earlier answer", "final_answer"), ("Last answer", "final_answer"), ("Late note", "commentary")],
+            "Last answer",
+            False,
+            id="commentary-after-final",
+        ),
+        pytest.param(
+            [("Tagged answer", "final_answer"), ("Unknown", "generated_phase"), ("Untagged", None)],
+            "Tagged answer",
+            False,
+            id="mixed-with-final",
+        ),
+        pytest.param([("Untagged", None), ("Unknown", "generated_phase")], None, False, id="mixed-without-final"),
+    ],
+)
+def test_result_file_selects_final_answer(
+    isolated_env: IsolatedEnvironment,
+    tmp_path: Path,
+    messages: list[tuple[str, str | None]],
+    answer: str | None,
+    cut: bool,
+) -> None:
+    """File mode reports the same selected answer in its diagnostic and reply file."""
+    started, completed = result_file_turn()
+    if cut:
+        completed = record(
+            "event_msg",
+            {"type": "task_complete", "turn_id": "turn-audit", "error": {"message": "cut final message"}},
+        ) | {"timestamp": RESULT_END}
+    log, schema, output = prepare_result_audit(
+        tmp_path, [started, *(assistant_message(text, phase=phase) for text, phase in messages), completed]
+    )
+    source = tmp_path / "source.json"
+    write_result_file(source)
+
+    result = isolated_env.run([PYTHON, "-I", AUDIT, "--result-file", source, log, "0", schema, output])
+
+    assert result.returncode == (4 if cut else 0), result.stderr
+    assert "result: valid\n" in result.stdout
+    assert (output / "result.json").read_bytes() == RESULT_BYTES
+    expected_reply = (answer if answer is not None else "").encode("utf-8")
+    expected_line = f"final message: {'present' if answer is not None else 'absent'} ({len(expected_reply)} bytes)"
+    assert [line for line in result.stdout.splitlines() if line.startswith("final message:")] == [expected_line]
+    assert (output / "final-reply.md").read_bytes() == expected_reply
+
+
+def test_default_audit_keeps_last_assistant_message_with_phases(
+    isolated_env: IsolatedEnvironment, tmp_path: Path
+) -> None:
+    """The default audit still extracts JSON from the last assistant item."""
+    started, completed = result_file_turn()
+    code, stdout, stderr, output = run_audit(
+        isolated_env,
+        tmp_path,
+        [
+            started,
+            assistant_message("Earlier answer", phase="final_answer"),
+            assistant_message(VALID_RESULT, phase="commentary"),
+            completed,
+        ],
+    )
+
+    assert (code, stdout, stderr) == (0, "approvals_reviewer: None\nresult: valid\n", "")
+    assert (output / "final-reply.md").read_bytes() == VALID_RESULT.encode("utf-8")
+    assert (output / "result.json").read_bytes() == b'{\n  "status": "ok"\n}'
 
 
 @pytest.mark.parametrize(
