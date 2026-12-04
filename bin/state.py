@@ -11,11 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -411,27 +409,6 @@ def render(data: dict[str, Any]) -> str:
     return rendered + f"Source: {source_text(notes['source'])}\n"
 
 
-def atomic_write(path: Path, content: str) -> None:
-    """Publish one UTF-8 cache file by an fsynced same-directory rename."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp", dir=path.parent)
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
 def main(arguments: list[str]) -> int:
     """Collect state, optionally publish both caches, and print Markdown."""
     if arguments not in ([], ["--write"]):
@@ -449,8 +426,9 @@ def main(arguments: list[str]) -> int:
     markdown = render(data)
     if arguments == ["--write"]:
         try:
-            atomic_write(profile.state / "STATE.json", json.dumps(data, indent=2) + "\n")
-            atomic_write(profile.state / "STATE.md", markdown)
+            profile.state.mkdir(parents=True, exist_ok=True)
+            codexlog.atomic_write(profile.state / "STATE.json", json.dumps(data, indent=2) + "\n")
+            codexlog.atomic_write(profile.state / "STATE.md", markdown)
         except OSError as error:
             print(f"state: cannot write cache ({error})", file=sys.stderr)
             return 2

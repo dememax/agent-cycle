@@ -100,15 +100,18 @@ fine (for example ``/status``). Identify it with
 ``bin/codex-identify-thread.py`` using the sentinel, a time with an explicit
 offset and the prior log when one exists. Exactly one readable candidate and
 no unreadable look-alike are required.
-The optional ``--write`` and ``--accept-cli-version VERSION`` arguments may
-appear before, between or after those three operands; any malformed command
-line is refused before the profile, logs or state are read or written.
+The optional arguments ``--accept-cli-version VERSION``,
+``--accept-model MODEL`` and ``--write`` may appear before, between or
+after those three operands. A malformed command line is refused before the
+profile, logs or state are read or written.
 
 If renewal crosses a Codex CLI version, first review the new generated-log
 shape. Then pass ``--accept-cli-version VERSION`` naming the new chat's exact
-version. Outside renewal, review and re-pin compatible tools before using
-``bin/codex-queue-turn.sh --reanchor-cli``. Neither operation accepts an
-unreviewed version implicitly.
+version. To change the implementer's model at renewal, pass
+``--accept-model MODEL`` naming the new chat's exact model. The driver
+can pass both options on the same invocation. Outside renewal, review and
+re-pin compatible tools before using ``bin/codex-queue-turn.sh --reanchor-cli``.
+The queue refuses model drift in an existing chat.
 
 Write the active record only after identity, effective profile and CLI checks
 pass. Send a materialized ``templates/orientation-brief.md`` as the first
@@ -184,11 +187,12 @@ A new implementer chat
 ************************
 
 1. The person opens a new chat in a VS Code window on the project's
-   repository, with the same settings as the old one, and sends one fixed
-   sentinel message that asks the implementer to wait.
+   repository, with the old chat's settings and any intended model change.
+   The person sends one fixed sentinel message that asks the implementer to wait.
 2. The driver identifies it, fail-closed, with
-   ``bin/codex-identify-thread.py [--accept-cli-version VERSION] [--write]
-   SENTINEL SINCE OLD_LOG``. The options may appear anywhere among the three
+   ``bin/codex-identify-thread.py [--accept-cli-version VERSION]
+   [--accept-model MODEL] [--write] SENTINEL SINCE OLD_LOG``.
+   The options may appear anywhere among the three
    operands. A candidate is a log that parses completely, comes from the VS Code
    extension, has the project's working directory, was created after ``SINCE``,
    and whose first message is the sentinel, in a completed turn. Exactly one
@@ -198,8 +202,14 @@ A new implementer chat
    and only a ``thread_settings_applied`` event inside that initial turn. The
    old chat uses its latest context and latest settings event. Context values
    take precedence, and every stopping key must be known. The identifier
-   prints each new value's source; any difference or unknown stops, and the
-   driver says which setting to change.
+   prints each new value's source. Unknown keys and unaccepted differences
+   stop identification. When the effective model changes, the driver can
+   rerun with ``--accept-model MODEL``, where ``MODEL`` must equal the
+   new chat's model exactly. Each chat's
+   ``collaboration_mode.settings.model`` must match its own effective
+   model. The acceptance covers those two model fields. Every other
+   stopping value, including the other collaboration settings, must match.
+   A matching option on an equal-model renewal records no change.
    One upstream setting no longer exists. The identifier ignores that legacy
    key, reports its presence in either chat and omits it from new baselines.
    A project's first chat is compared with another project's chat, after
@@ -209,9 +219,13 @@ A new implementer chat
    anything, and tells the driver to verify the changed generated-log shape.
    After that review, the driver reruns identification with
    ``--accept-cli-version VERSION``, where ``VERSION`` must equal the new
-   chat's version exactly. A missing or different value is refused. The
-   successful ``--write`` records the new chat and its CLI version as the
-   single active chat. The old chat is never addressed again.
+   chat's version exactly. A missing or different value is refused. Both
+   acceptance options can be passed together. The identifier prints an
+   accepted model change. A successful ``--write`` records the new chat,
+   its CLI version and its effective profile as the single active chat.
+   It appends each accepted model change to ``model_history`` with the old
+   model, new model and acceptance time. Later renewals carry the history
+   forward. The old chat is never addressed again.
 5. It sends a read-only orientation turn: the implementer reads the
    instructions and the current state, and restates in its own words its
    role, the escalation rule, the protocol, the JSON contract and the next

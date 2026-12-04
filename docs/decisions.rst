@@ -100,6 +100,14 @@ decisions remain with the downstream project.
      - active
      - The identifier gains another independently reviewed compatibility
        mechanism.
+   * - MODEL-1
+     - Change the model at renewal with ``--accept-model MODEL`` naming the
+       new model exactly. Compare every other stopping value, require the
+       nested model to agree with its own chat's effective model, and append
+       accepted changes to the active record. The queue refuses model drift.
+     - active
+     - The model fields in the log change or a reviewed procedure permits
+       switching models in an existing chat.
    * - RUFF-17
      - The cycle's maintained repositories pin and validate with the host's
        Ruff 0.17.3 after a coordinated compatibility review.

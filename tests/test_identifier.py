@@ -821,13 +821,16 @@ def test_identifier_appends_model_history_across_renewals(isolated_env: Isolated
     active_path = isolated_env.state / "active-codex-thread.json"
     history: list[dict[str, str]] = []
     current_model = OLD_MODEL
+    since = SINCE
     for number, next_model in enumerate((NEW_MODEL, NEW_MODEL, OLD_MODEL)):
         candidate = candidate_path(isolated_env, str(number))
         next_records = model_records(isolated_env.repo, next_model, thread_id=f"thread-{number}")
+        created = f"2040-01-02T03:04:0{number}Z"
+        next_records[0] = session_meta(thread_id=f"thread-{number}", cwd=isolated_env.repo, timestamp=created)
         write_records(candidate, next_records)
 
         code, stdout, stderr = run_identifier(
-            isolated_env, SENTINEL, "--accept-model", next_model, SINCE, old_log, "--write"
+            isolated_env, SENTINEL, "--accept-model", next_model, since, old_log, "--write"
         )
 
         assert code == 0, stderr
@@ -840,7 +843,7 @@ def test_identifier_appends_model_history_across_renewals(isolated_env: Isolated
         else:
             assert "accepted model change" not in stdout
         assert active["model_history"] == history
-        old_log, current_model = candidate, next_model
+        old_log, current_model, since = candidate, next_model, created
 
 
 def test_identifier_refuses_to_erase_malformed_model_history(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
