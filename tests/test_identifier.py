@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 IDENTIFIER = ROOT / "bin" / "codex-identify-thread.py"
 SINCE = "2039-01-01T00:00:00+00:00"
 NEW_CLI_VERSION = "0.164.0-alpha.11.1"
+OLD_MODEL = "synthetic-model-before"
+NEW_MODEL = "synthetic-model-after"
 
 
 def valid_records(
@@ -644,3 +646,213 @@ def test_identifier_keeps_equal_cli_version_behavior(
     assert active.get("cli_version") == CLI_VERSION
     assert f"old CLI version: {CLI_VERSION}" in stdout
     assert f"new CLI version: {CLI_VERSION}" in stdout
+
+
+def model_records(
+    cwd: Path,
+    model: str,
+    *,
+    thread_id: str = "thread-new",
+    sentinel: str = SENTINEL,
+    cli_version: str = CLI_VERSION,
+) -> list[dict[str, object]]:
+    """Build a completed synthetic turn with a structured collaboration mode."""
+    records = valid_records(thread_id=thread_id, cwd=cwd, sentinel=sentinel, cli_version=cli_version)
+    records[1] = turn_context(
+        cwd=cwd,
+        model=model,
+        collaboration_mode={
+            "mode": "default",
+            "settings": {"model": model, "reasoning_effort": "high", "developer_instructions": None},
+        },
+    )
+    return records
+
+
+@pytest.mark.parametrize(
+    ("options", "detail"),
+    [
+        pytest.param(("--accept-model",), "--accept-model requires MODEL", id="missing"),
+        pytest.param(("--accept-model", "--write"), "--accept-model requires MODEL", id="option-as-value"),
+        pytest.param(("--accept-model", ""), "--accept-model requires a non-empty MODEL", id="empty"),
+        pytest.param(
+            ("--accept-model", NEW_MODEL, "--accept-model", NEW_MODEL),
+            "--accept-model specified more than once",
+            id="duplicate",
+        ),
+    ],
+)
+def test_accept_model_usage_errors(isolated_env: IsolatedEnvironment, options: tuple[str, ...], detail: str) -> None:
+    """The malformed option fails before loading the required project profile."""
+    result = isolated_env.run(
+        [PYTHON, "-I", IDENTIFIER, SENTINEL, SINCE, "old", "--write", *options],
+        unset_env=("AGENT_CYCLE_PROFILE",),
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"codex-identify-thread: usage error: {detail};")
+    assert result.stderr.count("\n") == 1
+    assert "[--accept-model MODEL]" in result.stderr
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+def test_identifier_suggests_exact_model_acceptance(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """Without acceptance, a changed model still stops and the hint names the new one."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, model_records(isolated_env.repo, OLD_MODEL))
+    write_records(candidate_path(isolated_env), model_records(isolated_env.repo, NEW_MODEL))
+
+    code, stdout, _stderr = run_identifier(isolated_env, SENTINEL, SINCE, old_log, "--write")
+
+    assert code == 1
+    assert "profile differs from the old thread: model, collaboration_mode" in stdout
+    assert f"rerun with --accept-model {NEW_MODEL}" in stdout
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+@pytest.mark.parametrize("new_model", [NEW_MODEL, OLD_MODEL], ids=["changed", "equal"])
+def test_identifier_refuses_wrong_accepted_model(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, new_model: str
+) -> None:
+    """Even a case-only mismatch fails, whether or not the models changed."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, model_records(isolated_env.repo, OLD_MODEL))
+    write_records(candidate_path(isolated_env), model_records(isolated_env.repo, new_model))
+
+    code, stdout, _stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, "--accept-model", new_model.upper(), "--write"
+    )
+
+    assert code == 1
+    assert f"does not match new model {new_model!r}; old model is {OLD_MODEL!r}" in stdout
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+@pytest.mark.parametrize("side", ["old", "new"])
+def test_identifier_refuses_inconsistent_collaboration_model(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, side: str
+) -> None:
+    """Each chat must agree with its own effective model before a switch can be accepted."""
+    records = {
+        "old": model_records(isolated_env.repo, OLD_MODEL),
+        "new": model_records(isolated_env.repo, NEW_MODEL),
+    }
+    context = cast("dict[str, object]", records[side][1]["payload"])
+    collaboration = cast("dict[str, dict[str, object]]", context["collaboration_mode"])
+    collaboration["settings"]["model"] = "synthetic-inconsistent-model"
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, records["old"])
+    write_records(candidate_path(isolated_env), records["new"])
+
+    code, stdout, _stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, "--accept-model", NEW_MODEL, "--write"
+    )
+
+    assert code == 1
+    assert f"{side} thread's collaboration_mode.settings.model does not match its effective model" in stdout
+    assert "accepted model change" not in stdout
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "stopping_key"),
+    [
+        ("mode", "plan", "collaboration_mode"),
+        ("reasoning_effort", "low", "collaboration_mode"),
+        ("developer_instructions", "Generated instructions", "collaboration_mode"),
+        ("extra_setting", True, "collaboration_mode"),
+        ("extra_mode_field", True, "collaboration_mode"),
+        ("effort", "low", "effort"),
+        ("approval_policy", "never", "approval_policy"),
+    ],
+)
+def test_identifier_model_acceptance_still_refuses_other_drift(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, field: str, value: object, stopping_key: str
+) -> None:
+    """Only the model and its nested duplicate are eligible for acceptance."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, model_records(isolated_env.repo, OLD_MODEL))
+    records = model_records(isolated_env.repo, NEW_MODEL)
+    context = cast("dict[str, object]", records[1]["payload"])
+    collaboration = cast("dict[str, object]", context["collaboration_mode"])
+    if stopping_key != "collaboration_mode":
+        context[field] = value
+    elif field in ("mode", "extra_mode_field"):
+        collaboration[field] = value
+    else:
+        cast("dict[str, object]", collaboration["settings"])[field] = value
+    write_records(candidate_path(isolated_env), records)
+
+    code, stdout, _stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, "--accept-model", NEW_MODEL, "--write"
+    )
+
+    assert code == 1
+    assert f"profile differs from the old thread: {stopping_key}\n" in stdout
+    assert "accepted model change" not in stdout
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+def test_identifier_accepts_model_and_cli_version_without_writing(
+    isolated_env: IsolatedEnvironment, tmp_path: Path
+) -> None:
+    """Both acceptances work together in a dry run with interspersed options."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, model_records(isolated_env.repo, OLD_MODEL))
+    write_records(
+        candidate_path(isolated_env), model_records(isolated_env.repo, NEW_MODEL, cli_version=NEW_CLI_VERSION)
+    )
+
+    code, stdout, stderr = run_identifier(
+        isolated_env, "--accept-model", NEW_MODEL, SENTINEL, SINCE, "--accept-cli-version", NEW_CLI_VERSION, old_log
+    )
+
+    assert code == 0, stderr
+    assert f"accepted model change: {OLD_MODEL} -> {NEW_MODEL}" in stdout
+    assert f"accepted CLI version change: {CLI_VERSION} -> {NEW_CLI_VERSION}" in stdout
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+def test_identifier_appends_model_history_across_renewals(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """Write the new baseline and keep each change, including through an equal-model renewal."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, model_records(isolated_env.repo, OLD_MODEL))
+    active_path = isolated_env.state / "active-codex-thread.json"
+    history: list[dict[str, str]] = []
+    current_model = OLD_MODEL
+    for number, next_model in enumerate((NEW_MODEL, NEW_MODEL, OLD_MODEL)):
+        candidate = candidate_path(isolated_env, str(number))
+        next_records = model_records(isolated_env.repo, next_model, thread_id=f"thread-{number}")
+        write_records(candidate, next_records)
+
+        code, stdout, stderr = run_identifier(
+            isolated_env, SENTINEL, "--accept-model", next_model, SINCE, old_log, "--write"
+        )
+
+        assert code == 0, stderr
+        active = json.loads(active_path.read_text(encoding="utf-8"))
+        context = cast("dict[str, object]", next_records[1]["payload"])
+        assert active["profile_baseline"] == {key: context[key] for key in STOPPING_KEYS}
+        if current_model != next_model:
+            assert f"accepted model change: {current_model} -> {next_model}" in stdout
+            history.append({"old_model": current_model, "new_model": next_model, "accepted_at": active["recorded_at"]})
+        else:
+            assert "accepted model change" not in stdout
+        assert active["model_history"] == history
+        old_log, current_model = candidate, next_model
+
+
+def test_identifier_refuses_to_erase_malformed_model_history(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """A same-model write must not overwrite an unreadable history."""
+    old_log = make_old_log(tmp_path, isolated_env.repo)
+    write_records(candidate_path(isolated_env), valid_records(thread_id="thread-new", cwd=isolated_env.repo))
+    active_path = isolated_env.state / "active-codex-thread.json"
+    original = json.dumps({"model_history": [{"old_model": "synthetic-incomplete-history"}]})
+    active_path.write_text(original, encoding="utf-8")
+
+    code, stdout, _stderr = run_identifier(isolated_env, SENTINEL, SINCE, old_log, "--write")
+
+    assert code == 1
+    assert "active record has malformed model_history" in stdout
+    assert active_path.read_text(encoding="utf-8") == original
