@@ -77,9 +77,9 @@ Development and validation use these versions:
 |---|---:|---|---|
 | Python | 3.14.10 | system distribution | `python3.14 --version` |
 | Ruff | 0.17.3 | Python Package Index | `ruff --version` |
-| mypy | 2.3.1 | Python Package Index | `mypy --version` |
-| pytest | 9.1.1 | Python Package Index | `python3.14 -m pytest --version` |
-| Sphinx | 9.1.0 | Python Package Index | `python3.14 -c 'import sphinx; print(sphinx.__version__)'` |
+| mypy | 2.4.1 | Python Package Index | `mypy --version` |
+| pytest | 9.2.0 | Python Package Index | `python3.14 -m pytest --version` |
+| Sphinx | 9.2.0 | Python Package Index | `python3.14 -c 'import sphinx; print(sphinx.__version__)'` |
 | ShellCheck | 0.11.0 | system distribution | `shellcheck --version` |
 | check_rst | 0.7.5 | release `0.7.5` in its public repository | `check_rst --version` |
 | check_formatting | 0.5.5 | release `0.5.5` in its public repository | `check_formatting --version` |
