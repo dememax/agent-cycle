@@ -12,8 +12,8 @@ Reads the rollout log from START_LINE, and:
 - lists every escalated command (sandbox_permissions: require_escalated) and
   flags any that is not `git add` / `git commit` inside the selected
   profile's repository;
-- saves the turn's final assistant message to OUT_DIR/final-reply.md and,
-  if the complete message parses as one strict JSON object, to
+- by default, saves the turn's last assistant message regardless of phase
+  to OUT_DIR/final-reply.md and, if it parses as one strict JSON object, to
   OUT_DIR/result.json, then validates it recursively against the supported
   subset of the selected schema.
 
@@ -22,9 +22,12 @@ reads the result from a regular file opened without following a final
 symlink. Its modification time must fall between the selected turn's start
 and completion, allowing one millisecond at each bound for log precision.
 Audit copies the strict JSON object's original bytes to OUT_DIR/result.json
-and reports the source, size and SHA-256. It saves the final message and
-reports its presence and byte size independently of the result. A run
-without a new result artifact clears any earlier OUT_DIR/result.json.
+and reports the source, size and SHA-256. It saves the last assistant item
+whose phase is final_answer and reports its presence and byte size. If
+every assistant item lacks a phase field, it uses the last assistant item.
+If phases exist without a final_answer, it saves an empty reply and reports
+the answer absent. A run without a new result artifact clears any earlier
+OUT_DIR/result.json.
 The option may appear anywhere among the operands.
 Malformed operands are a one-line usage error with status 16. A selected
 project-profile configuration error has the established status 2. Otherwise,
@@ -657,7 +660,10 @@ def clear_result(path: Path) -> None:
         raise ResultFileError(f"cannot remove earlier result.json ({error.strerror})") from None
 
 
-esc_bad, msgs, reviewer, turn_error = [], [], None, None
+esc_bad, reviewer, turn_error = [], None, None
+last_assistant: str | None = None
+last_final_answer: str | None = None
+has_assistant_phase = False
 started: TurnBoundary | None = None
 completed: TurnBoundary | None = None
 log_problem = None
@@ -713,7 +719,11 @@ try:
             c = p.get("content") or ""
             if isinstance(c, list):
                 c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict))
-            msgs.append(c)
+            last_assistant = c
+            if "phase" in p:
+                has_assistant_phase = True
+                if p["phase"] == "final_answer":
+                    last_final_answer = c
 except codexlog.LogError as error:
     log_problem = str(error)
 except OSError as error:
@@ -734,12 +744,14 @@ if turn_error:
     shown_kind = display_command(str(turn_error[0]))
     shown_message = display_command(str(turn_error[1])[:200])
     print(f"TURN ERROR: {shown_kind}: {shown_message}")
-final = msgs[-1] if msgs else ""
+selected_reply = last_final_answer if result_source is not None and has_assistant_phase else last_assistant
+final = "" if selected_reply is None else selected_reply
 original_bytes = None
 source_error = None
 result_text = final
 if result_source is not None:
-    print(f"final message: {'present' if msgs else 'absent'} ({len(final.encode('utf-8'))} bytes)")
+    presence = "absent" if selected_reply is None else "present"
+    print(f"final message: {presence} ({len(final.encode('utf-8'))} bytes)")
     try:
         original_bytes = read_result_file(result_source, *turn_window(started, completed))
         result_text = original_bytes.decode("utf-8")

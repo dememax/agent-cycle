@@ -233,11 +233,16 @@ After the turn
    ``result file: "PATH"; N bytes; sha256 HEX`` before validating the
    object against the selected schema. An unavailable copy produces
    ``result file: "PATH"; unavailable``. The path is encoded as a JSON
-   string. File mode saves the final message in ``final-reply.md`` as usual
-   and reports ``final message: present (N bytes)`` or
-   ``final message: absent (0 bytes)``. The file alone supplies the result
-   in this mode. With the option omitted, the audit extracts the strict
-   JSON object from the final message.
+   string. In file mode, the audit saves the last assistant message tagged
+   ``final_answer`` in ``final-reply.md`` and reports
+   ``final message: present (N bytes)``. When every assistant message lacks
+   a ``phase`` field, it saves and counts the last assistant message.
+   When any assistant message has a phase field, only ``final_answer``
+   qualifies. If there is no eligible message, the reply file is empty and
+   the audit reports ``final message: absent (0 bytes)``. The result file
+   alone supplies the JSON in this mode. The default audit still saves the
+   last assistant message, regardless of phase, and extracts the strict
+   JSON object from that message.
 
    For every top-level ``compacted`` record after ``START_LINE`` and through
    this turn's ``task_complete``, it prints ``COMPACTION at line N
