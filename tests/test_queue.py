@@ -286,6 +286,50 @@ def test_refuses_drift_on_each_stopping_key(
     assert_pre_submission_refusal(case, run_queue(isolated_env, case), f"profile drift on: {stopping_key}")
 
 
+@pytest.mark.parametrize(
+    ("panel_model", "panel_effort", "drift"),
+    [
+        ("synthetic-panel-model", "high", "model, collaboration_mode"),
+        ("synthetic-model", "low", "effort"),
+        ("synthetic-model", "high", None),
+    ],
+    ids=["changed-model", "changed-aliased-effort", "equal"],
+)
+def test_queue_checks_settings_after_latest_context(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, panel_model: str, panel_effort: str, drift: str | None
+) -> None:
+    """A settings event written after the finished turn is checked before submission."""
+    case = make_case(isolated_env, tmp_path)
+    context = cast("dict[str, object]", case.records[1]["payload"])
+    baseline = cast("dict[str, object]", case.active["profile_baseline"])
+    baseline["collaboration_mode"] = context["collaboration_mode"] = {
+        "mode": "default",
+        "settings": {"model": "synthetic-model", "reasoning_effort": "high", "developer_instructions": None},
+    }
+    case.records.append(
+        thread_settings_applied(
+            cwd=isolated_env.repo,
+            model=panel_model,
+            reasoning_effort=panel_effort,
+            collaboration_mode={
+                "mode": "default",
+                "settings": {"model": panel_model, "reasoning_effort": "high", "developer_instructions": None},
+            },
+        )
+    )
+    case.write_active()
+    case.write_log()
+
+    result = run_queue(isolated_env, case, "turn")
+
+    if drift is not None:
+        assert_pre_submission_refusal(case, result, f"profile drift on: {drift}\n")
+    else:
+        assert result[0] == 0, result[2]
+        assert (case.turn_dir / "turn-id").is_file()
+        assert not (case.state / "pending.json").exists()
+
+
 def test_refuses_an_unreadable_log(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
     """A disappeared log is a closed failure, not an empty baseline."""
     case = make_case(isolated_env, tmp_path)

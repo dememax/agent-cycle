@@ -859,3 +859,24 @@ def test_identifier_refuses_to_erase_malformed_model_history(isolated_env: Isola
     assert code == 1
     assert "active record has malformed model_history" in stdout
     assert active_path.read_text(encoding="utf-8") == original
+
+
+def test_identifier_uses_old_turn_model_after_panel_change(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """Changing the old chat's panel alone cannot authorize a renewal's model switch."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    old_records = model_records(isolated_env.repo, OLD_MODEL)
+    new_records = model_records(isolated_env.repo, NEW_MODEL)
+    new_context = cast("dict[str, object]", new_records[1]["payload"])
+    old_records.append(
+        thread_settings_applied(
+            cwd=isolated_env.repo, model=NEW_MODEL, collaboration_mode=new_context["collaboration_mode"]
+        )
+    )
+    write_records(old_log, old_records)
+    write_records(candidate_path(isolated_env), new_records)
+
+    code, stdout, _stderr = run_identifier(isolated_env, SENTINEL, SINCE, old_log)
+
+    assert code == 1
+    assert "profile differs from the old thread: model, collaboration_mode" in stdout
+    assert f"rerun with --accept-model {NEW_MODEL}" in stdout
