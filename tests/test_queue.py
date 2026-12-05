@@ -681,3 +681,55 @@ def test_reanchor_cli_updates_record_and_history(isolated_env: IsolatedEnvironme
     assert f"old CLI version: {CLI_VERSION}" in stdout
     assert "new CLI version: 0.164.0-alpha.11.1" in stdout
     assert not (case.state / "pending.json").exists()
+
+
+@pytest.mark.parametrize("operation", ["queue", "reanchor"])
+def test_refuses_post_context_null_instructions(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, operation: str
+) -> None:
+    """A matching context cannot hide a change supplied by a later settings event."""
+    case = make_case(isolated_env, tmp_path)
+    context = cast("dict[str, object]", case.records[1]["payload"])
+    baseline = cast("dict[str, object]", case.active["profile_baseline"])
+    settings = {"model": "synthetic-model", "reasoning_effort": "high", "developer_instructions": "Synthetic text"}
+    context["collaboration_mode"] = baseline["collaboration_mode"] = {"mode": "default", "settings": settings}
+    case.records.append(
+        thread_settings_applied(
+            cwd=isolated_env.repo,
+            collaboration_mode={"mode": "default", "settings": {**settings, "developer_instructions": None}},
+        )
+    )
+    case.write_active()
+    case.write_log()
+    active = case.state / "active-codex-thread.json"
+    original = active.read_bytes()
+
+    if operation == "queue":
+        result = run_queue(isolated_env, case, "turn")
+    else:
+        result = run_reanchor(isolated_env, case, version_output="codex-cli 0.164.0-alpha.11.1")
+
+    assert_pre_submission_refusal(case, result, "profile drift on: collaboration_mode\n")
+    assert active.read_bytes() == original
+
+
+def test_queue_accepts_null_instructions_baseline(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """A nested null supplied by settings matches a recorded nested null."""
+    case = make_case(isolated_env, tmp_path)
+    collaboration = {
+        "mode": "default",
+        "settings": {"model": "synthetic-model", "reasoning_effort": "high", "developer_instructions": None},
+    }
+    use_0164_profile(case, isolated_env.repo, collaboration_mode=collaboration)
+    context = cast("dict[str, object]", case.records[1]["payload"])
+    del context["collaboration_mode"]
+    baseline = cast("dict[str, object]", case.active["profile_baseline"])
+    baseline["collaboration_mode"] = collaboration
+    case.write_active()
+    case.write_log()
+
+    returncode, _stdout, stderr = run_queue(isolated_env, case, "turn")
+
+    assert returncode == 0, stderr
+    assert (case.turn_dir / "turn-id").is_file()
+    assert not (case.state / "pending.json").exists()

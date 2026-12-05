@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import TYPE_CHECKING, cast
@@ -32,6 +33,12 @@ SINCE = "2039-01-01T00:00:00+00:00"
 NEW_CLI_VERSION = "0.164.0-alpha.11.1"
 OLD_MODEL = "synthetic-model-before"
 NEW_MODEL = "synthetic-model-after"
+ACCEPT_NULL = "--accept-null-developer-instructions"
+INSTRUCTIONS = "Synthetic instructions"
+HISTORY_KEY = "collaboration_instructions_history"
+ACCEPTED_NULL = "  accepted collaboration_mode.settings.developer_instructions change: non-empty string -> null"
+INAPPLICABLE_NULL = f"FAIL: {ACCEPT_NULL} does not match the observed collaboration_mode change"
+MISSING = object()
 
 
 def valid_records(
@@ -880,3 +887,375 @@ def test_identifier_uses_old_turn_model_after_panel_change(isolated_env: Isolate
     assert code == 1
     assert "profile differs from the old thread: model, collaboration_mode" in stdout
     assert f"rerun with --accept-model {NEW_MODEL}" in stdout
+
+
+def instruction_records(
+    cwd: Path,
+    thread_id: str,
+    instructions: str | None,
+    *,
+    cli_version: str = CLI_VERSION,
+    changes: tuple[tuple[str, object], ...] = (),
+) -> list[dict[str, object]]:
+    """Build a completed turn whose collaboration mode comes from its settings event."""
+    records = valid_records_0164(thread_id=thread_id, cwd=cwd)
+    records[0] = session_meta(thread_id=thread_id, cwd=cwd, cli_version=cli_version)
+    context = cast("dict[str, object]", records[2]["payload"])
+    del context["collaboration_mode"]
+    settings: dict[str, object] = {
+        "model": context["model"],
+        "reasoning_effort": context["effort"],
+        "developer_instructions": instructions,
+    }
+    collaboration: dict[str, object] = {"mode": "default", "settings": settings}
+    for path, value in changes:
+        scope, _, key = path.partition(".")
+        target = {"mode": collaboration, "settings": settings, "context": context}[scope]
+        if value is MISSING:
+            target.pop(key)
+        else:
+            target[key] = value
+    records[4] = thread_settings_applied(cwd=cwd, collaboration_mode=collaboration)
+    return records
+
+
+def test_identifier_null_instructions_require_explicit_acceptance(
+    isolated_env: IsolatedEnvironment, tmp_path: Path
+) -> None:
+    """Accepting only the CLI version leaves the collaboration difference visible and refused."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", INSTRUCTIONS))
+    write_records(
+        candidate_path(isolated_env),
+        instruction_records(isolated_env.repo, "thread-new", None, cli_version=NEW_CLI_VERSION),
+    )
+    active = isolated_env.state / "active-codex-thread.json"
+    original = b'{"sentinel": "generated old sentinel"}\n'
+    active.write_bytes(original)
+
+    code, stdout, _stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, "--accept-cli-version", NEW_CLI_VERSION, "--write"
+    )
+
+    assert code == 1
+    assert "FAIL: behavioural profile differs from the old thread: collaboration_mode\n" in stdout
+    assert "DIFF collaboration_mode:" in stdout
+    assert ACCEPTED_NULL not in stdout
+    assert active.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("position", "options", "cli_version"),
+    [
+        pytest.param(0, ("--accept-cli-version", NEW_CLI_VERSION), NEW_CLI_VERSION, id="before"),
+        pytest.param(1, ("--accept-cli-version", NEW_CLI_VERSION), NEW_CLI_VERSION, id="between"),
+        pytest.param(3, (), CLI_VERSION, id="after-same-version"),
+    ],
+)
+def test_identifier_accepts_null_instructions_dry_run(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, position: int, options: tuple[str, ...], cli_version: str
+) -> None:
+    """The no-operand flag is order-independent and dry runs preserve the record."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", INSTRUCTIONS))
+    write_records(
+        candidate_path(isolated_env),
+        instruction_records(isolated_env.repo, "thread-new", None, cli_version=cli_version),
+    )
+    active = isolated_env.state / "active-codex-thread.json"
+    original = b'{"sentinel": "generated old sentinel"}\n'
+    active.write_bytes(original)
+    operands = (SENTINEL, SINCE, old_log)
+
+    code, stdout, stderr = run_identifier(
+        isolated_env, *operands[:position], ACCEPT_NULL, *operands[position:], *options
+    )
+
+    assert code == 0, (stdout, stderr)
+    assert "DIFF collaboration_mode:" in stdout
+    assert "(source: thread_settings_applied)" in next(
+        line for line in stdout.splitlines() if "DIFF collaboration_mode:" in line
+    )
+    assert ACCEPTED_NULL in stdout.splitlines()
+    assert active.read_bytes() == original
+
+
+def test_identifier_records_null_instructions_acceptance(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """Store the candidate's raw profile and carry the acceptance through a later renewal."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", INSTRUCTIONS))
+    candidate = candidate_path(isolated_env)
+    records = instruction_records(isolated_env.repo, "thread-new", None, cli_version=NEW_CLI_VERSION)
+    write_records(candidate, records)
+    active_path = isolated_env.state / "active-codex-thread.json"
+
+    code, stdout, stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, "--accept-cli-version", NEW_CLI_VERSION, ACCEPT_NULL, "--write"
+    )
+
+    assert code == 0, (stdout, stderr)
+    assert "DIFF collaboration_mode:" in stdout
+    assert ACCEPTED_NULL in stdout.splitlines()
+    active = json.loads(active_path.read_text(encoding="utf-8"))
+    expected_profile = cast("dict[str, object]", turn_context(cwd=isolated_env.repo)["payload"])
+    expected_profile["collaboration_mode"] = {
+        "mode": "default",
+        "settings": {"model": "synthetic-model", "reasoning_effort": "high", "developer_instructions": None},
+    }
+    assert active["profile_baseline"] == {key: expected_profile[key] for key in STOPPING_KEYS}
+    expected_history = [
+        {
+            "accepted_at": active["recorded_at"],
+            "old_thread_id": "thread-old",
+            "new_thread_id": "thread-new",
+            "old_cli_version": CLI_VERSION,
+            "new_cli_version": NEW_CLI_VERSION,
+            "field": "collaboration_mode.settings.developer_instructions",
+            "old_sha256": hashlib.sha256(INSTRUCTIONS.encode("utf-8")).hexdigest(),
+            "new_value": None,
+        },
+    ]
+    assert active[HISTORY_KEY] == expected_history
+
+    later = candidate_path(isolated_env, "later")
+    write_records(later, instruction_records(isolated_env.repo, "thread-later", None, cli_version=NEW_CLI_VERSION))
+    code, stdout, stderr = run_identifier(isolated_env, SENTINEL, SINCE, candidate, "--write")
+
+    assert code == 0, (stdout, stderr)
+    assert ACCEPTED_NULL not in stdout
+    renewed = json.loads(active_path.read_text(encoding="utf-8"))
+    assert renewed["thread_id"] == "thread-later"
+    assert renewed[HISTORY_KEY] == expected_history
+
+
+@pytest.mark.parametrize(
+    ("options", "detail"),
+    [
+        pytest.param((ACCEPT_NULL, ACCEPT_NULL), f"{ACCEPT_NULL} specified more than once", id="duplicate"),
+        pytest.param((ACCEPT_NULL, "null"), "expected 3 positional operands, got 4", id="operand"),
+    ],
+)
+def test_accept_null_instructions_usage_errors(
+    isolated_env: IsolatedEnvironment, options: tuple[str, ...], detail: str
+) -> None:
+    """Usage errors stop before reading the required profile."""
+    result = isolated_env.run(
+        [PYTHON, "-I", IDENTIFIER, SENTINEL, SINCE, "old", *options], unset_env=("AGENT_CYCLE_PROFILE",)
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"codex-identify-thread: usage error: {detail}; usage: codex-identify-thread.py "
+        "[--accept-cli-version VERSION] [--accept-model MODEL] [--accept-null-developer-instructions] "
+        "[--write] SENTINEL SINCE_ISO OLD_THREAD_LOG\n"
+    )
+    assert not (isolated_env.state / "active-codex-thread.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("old_changes", "new_changes", "extra_options", "failure"),
+    [
+        pytest.param((), (("settings.developer_instructions", INSTRUCTIONS),), (), INAPPLICABLE_NULL, id="equal-text"),
+        pytest.param((("settings.developer_instructions", None),), (), (), INAPPLICABLE_NULL, id="equal-null"),
+        pytest.param(
+            (("settings.developer_instructions", None),),
+            (("settings.developer_instructions", INSTRUCTIONS),),
+            (),
+            INAPPLICABLE_NULL,
+            id="reverse",
+        ),
+        pytest.param((), (("settings.developer_instructions", "Changed text"),), (), INAPPLICABLE_NULL, id="changed"),
+        pytest.param((("settings.developer_instructions", ""),), (), (), INAPPLICABLE_NULL, id="empty-old"),
+        pytest.param((), (("settings.developer_instructions", ""),), (), INAPPLICABLE_NULL, id="empty-new"),
+        pytest.param((("settings.developer_instructions", MISSING),), (), (), INAPPLICABLE_NULL, id="missing-old"),
+        pytest.param((), (("settings.developer_instructions", MISSING),), (), INAPPLICABLE_NULL, id="missing-new"),
+        pytest.param((("settings.developer_instructions", 7),), (), (), INAPPLICABLE_NULL, id="invalid-old"),
+        pytest.param((), (("settings.developer_instructions", 7),), (), INAPPLICABLE_NULL, id="invalid-new"),
+        pytest.param((("mode.settings", []),), (), (), INAPPLICABLE_NULL, id="old-settings-not-object"),
+        pytest.param((), (("mode.settings", []),), (), INAPPLICABLE_NULL, id="new-settings-not-object"),
+        pytest.param((("mode.mode", "plan"),), (("mode.mode", "plan"),), (), INAPPLICABLE_NULL, id="nondefault"),
+        pytest.param((("mode.mode", "plan"),), (), (), INAPPLICABLE_NULL, id="old-mode-changed"),
+        pytest.param((), (("mode.mode", "plan"),), (), INAPPLICABLE_NULL, id="new-mode-changed"),
+        pytest.param(
+            (
+                (
+                    "context.collaboration_mode",
+                    {
+                        "mode": "default",
+                        "settings": {
+                            "model": "synthetic-model",
+                            "reasoning_effort": "high",
+                            "developer_instructions": INSTRUCTIONS,
+                        },
+                    },
+                ),
+            ),
+            (),
+            (),
+            INAPPLICABLE_NULL,
+            id="old-context-source",
+        ),
+        pytest.param(
+            (),
+            (
+                (
+                    "context.collaboration_mode",
+                    {
+                        "mode": "default",
+                        "settings": {
+                            "model": "synthetic-model",
+                            "reasoning_effort": "high",
+                            "developer_instructions": None,
+                        },
+                    },
+                ),
+            ),
+            (),
+            INAPPLICABLE_NULL,
+            id="new-context-source",
+        ),
+        pytest.param((("settings.model", "other"),), (), (), INAPPLICABLE_NULL, id="old-nested-model"),
+        pytest.param((), (("settings.model", "other"),), (), INAPPLICABLE_NULL, id="new-nested-model"),
+        pytest.param(
+            (("settings.model", "other"),),
+            (("settings.model", "other"),),
+            (),
+            INAPPLICABLE_NULL,
+            id="equal-inconsistent-nested-models",
+        ),
+        pytest.param(
+            (),
+            (("context.model", NEW_MODEL), ("settings.model", NEW_MODEL)),
+            ("--accept-model", NEW_MODEL),
+            INAPPLICABLE_NULL,
+            id="model-acceptance-combination",
+        ),
+        pytest.param(
+            (("settings.reasoning_effort", MISSING),),
+            (("settings.reasoning_effort", MISSING),),
+            (),
+            INAPPLICABLE_NULL,
+            id="missing-effort-in-both",
+        ),
+        pytest.param((), (("settings.reasoning_effort", "low"),), (), INAPPLICABLE_NULL, id="effort-changed"),
+        pytest.param((), (("settings.extra", True),), (), INAPPLICABLE_NULL, id="extra-setting"),
+        pytest.param(
+            (("settings.extra", "old"),), (("settings.extra", "new"),), (), INAPPLICABLE_NULL, id="changed-sibling"
+        ),
+        pytest.param((), (("mode.extra", True),), (), INAPPLICABLE_NULL, id="extra-mode-field"),
+        pytest.param(
+            (),
+            (("context.approval_policy", "never"),),
+            (),
+            "FAIL: behavioural profile differs from the old thread: approval_policy",
+            id="other-stopping-key",
+        ),
+    ],
+)
+def test_identifier_refuses_inapplicable_null_instructions_flag(
+    isolated_env: IsolatedEnvironment,
+    tmp_path: Path,
+    old_changes: tuple[tuple[str, object], ...],
+    new_changes: tuple[tuple[str, object], ...],
+    extra_options: tuple[str, ...],
+    failure: str,
+) -> None:
+    """The flag covers only the reviewed nested transition."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", INSTRUCTIONS, changes=old_changes))
+    write_records(
+        candidate_path(isolated_env), instruction_records(isolated_env.repo, "thread-new", None, changes=new_changes)
+    )
+    active = isolated_env.state / "active-codex-thread.json"
+    original = b'{"sentinel": "generated old sentinel"}\n'
+    active.write_bytes(original)
+
+    code, stdout, stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, ACCEPT_NULL, *extra_options, "--write"
+    )
+
+    assert code == 1, (stdout, stderr)
+    assert failure in stdout.splitlines()
+    assert ACCEPTED_NULL not in stdout
+    assert active.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "version_options",
+    [pytest.param((), id="absent"), pytest.param(("--accept-cli-version", CLI_VERSION), id="wrong")],
+)
+def test_null_instructions_flag_preserves_version_gate(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, version_options: tuple[str, ...]
+) -> None:
+    """The field acceptance cannot also approve a CLI-version difference."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", INSTRUCTIONS))
+    write_records(
+        candidate_path(isolated_env),
+        instruction_records(isolated_env.repo, "thread-new", None, cli_version=NEW_CLI_VERSION),
+    )
+    active = isolated_env.state / "active-codex-thread.json"
+    original = b'{"sentinel": "generated old sentinel"}\n'
+    active.write_bytes(original)
+
+    code, stdout, stderr = run_identifier(
+        isolated_env, SENTINEL, SINCE, old_log, ACCEPT_NULL, *version_options, "--write"
+    )
+
+    assert code == 1, (stdout, stderr)
+    if version_options:
+        assert f"FAIL: --accept-cli-version {CLI_VERSION} does not match new CLI version" in stdout
+    else:
+        assert f"rerun with --accept-cli-version {NEW_CLI_VERSION}" in stdout
+    assert ACCEPTED_NULL not in stdout
+    assert active.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("entry_field", "bad_value"),
+    [
+        pytest.param(None, {}, id="not-list"),
+        pytest.param("field", "another.field", id="wrong-field"),
+        pytest.param("new_value", "text", id="not-null"),
+        pytest.param("old_sha256", "bad-digest", id="bad-digest"),
+        pytest.param("old_thread_id", MISSING, id="missing-key"),
+        pytest.param("new_cli_version", None, id="bad-version"),
+        pytest.param("new_thread_id", "", id="empty-id"),
+        pytest.param("accepted_at", 42, id="bad-time"),
+        pytest.param("extra", "text", id="extra-key"),
+    ],
+)
+def test_identifier_refuses_malformed_instructions_history(
+    isolated_env: IsolatedEnvironment, tmp_path: Path, entry_field: str | None, bad_value: object
+) -> None:
+    """Even an ordinary renewal cannot erase malformed acceptance history."""
+    old_log = tmp_path / "old-rollout.jsonl"
+    write_records(old_log, instruction_records(isolated_env.repo, "thread-old", None))
+    write_records(candidate_path(isolated_env), instruction_records(isolated_env.repo, "thread-new", None))
+    history: object = bad_value
+    if entry_field is not None:
+        entry: dict[str, object] = {
+            "accepted_at": "2040-01-02T03:04:05+00:00",
+            "old_thread_id": "thread-previous",
+            "new_thread_id": "thread-old",
+            "old_cli_version": CLI_VERSION,
+            "new_cli_version": CLI_VERSION,
+            "field": "collaboration_mode.settings.developer_instructions",
+            "old_sha256": "a" * 64,
+            "new_value": None,
+        }
+        if bad_value is MISSING:
+            del entry[entry_field]
+        else:
+            entry[entry_field] = bad_value
+        history = [entry]
+    original = (json.dumps({HISTORY_KEY: history}) + "\n").encode("utf-8")
+    active = isolated_env.state / "active-codex-thread.json"
+    active.write_bytes(original)
+
+    code, stdout, stderr = run_identifier(isolated_env, SENTINEL, SINCE, old_log, "--write")
+
+    assert code == 1, (stdout, stderr)
+    assert f"FAIL: active record has malformed {HISTORY_KEY}" in stdout.splitlines()
+    assert active.read_bytes() == original
