@@ -158,8 +158,8 @@ takes an exclusive lock and refuses unless:
 - the latest effective profile equals the recorded profile on the eleven
   stopping keys (working directory, approvals, sandbox, permissions, model,
   effort, collaboration mode and the rest);
-- the latest value supplied for each stopping key by a settings event
-  after the latest context also equals the baseline;
+- the latest non-null settings value per stopping key after the last
+  context also equals the baseline;
 - the executable's CLI version equals the active record's anchor;
 - ``prompt.md`` starts with the driver header.
 

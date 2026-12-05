@@ -82,15 +82,19 @@ decisions remain with the downstream project.
        after S1a demonstrates a concrete need; unattended work still waits.
      - conditional
      - S1a evidence demonstrates that need.
-   * - LOGFMT-1
+   * - .. _logfmt-1:
+
+       LOGFMT-1
      - A stopping key absent from ``turn_context`` is completed from the
        applicable ``thread_settings_applied`` event; an unknown key always
        refuses rather than comparing equal. Before submission or CLI
-       re-anchoring, the queue also compares the latest settings value for
-       each stopping key supplied after the latest context with the baseline.
+       re-anchoring, the queue also compares the latest non-null settings
+       value per stopping key after the last context with the baseline.
      - active
      - The Codex generated-log format or stopping-key set changes.
-   * - CLIVER-1
+   * - .. _cliver-1:
+
+       CLIVER-1
      - The active-chat record anchors the Codex CLI version; ordinary queueing
        refuses a mismatch, and re-anchoring follows review as a separate act.
      - active
@@ -102,7 +106,9 @@ decisions remain with the downstream project.
      - active
      - The identifier gains another independently reviewed compatibility
        mechanism.
-   * - MODEL-1
+   * - .. _model-1:
+
+       MODEL-1
      - Change the model at renewal with ``--accept-model MODEL`` naming the
        new model exactly. Compare every other stopping value, require the
        nested model to agree with its own chat's effective model, and append
@@ -110,6 +116,15 @@ decisions remain with the downstream project.
      - active
      - The model fields in the log change or a reviewed procedure permits
        switching models in an existing chat.
+   * - COLLAB-1
+     - Accept a non-empty instruction string becoming null only at renewal
+       with ``--accept-null-developer-instructions`` and otherwise matching
+       default collaboration profiles. Record the acceptance and keep the
+       queue's drift checks. See :ref:`LOGFMT-1 <logfmt-1>`,
+       :ref:`CLIVER-1 <cliver-1>` and :ref:`MODEL-1 <model-1>`.
+     - active
+     - The logged collaboration fields change or a reviewed procedure
+       permits this transition in an existing chat.
    * - RESULT-1
      - The driver may opt in to a result file named before queueing.
        The audit checks its turn window, copies and hashes its bytes,

@@ -5,6 +5,7 @@
 """Identify a new visible Codex thread, fail-closed, and record it as active.
 
 Usage: codex-identify-thread.py [--accept-cli-version VERSION] [--accept-model MODEL]
+       [--accept-null-developer-instructions]
        [--write] SENTINEL SINCE_ISO OLD_THREAD_LOG
 
 Options may appear anywhere among the three positional operands.
@@ -27,20 +28,26 @@ threads' versions. A change fails unless --accept-cli-version names the
 candidate's version exactly. A model change requires --accept-model naming
 the candidate's model exactly. It accepts only the model and its duplicate
 in collaboration_mode.settings.model, which must agree with the effective
-model in each thread. Both options can be used together. When the old thread
+model in each thread. --accept-null-developer-instructions accepts a non-empty
+instruction string becoming null in default collaboration settings from
+thread_settings_applied, with equal effective and nested models and every
+other setting equal. The CLI-version check still applies. When the old thread
 belongs to another repository (the first chat of a project), its settings
 are compared relocated:
 every string that is the old repository's path, or a path under it, is moved to
 the selected repository first. With --write and no unaccepted difference,
 it writes active-codex-thread.json in the project's state directory and
-appends any accepted model change to model_history.
+carries model_history and collaboration_instructions_history forward,
+appending any accepted change to the corresponding history.
 
 The project is selected by the required AGENT_CYCLE_PROFILE file (codexlog).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shlex
 import sys
 from datetime import datetime
@@ -50,25 +57,30 @@ from typing import cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codexlog
 
+ACCEPT_NULL = "--accept-null-developer-instructions"
+INSTRUCTIONS = "developer_instructions"
+INSTRUCTIONS_PATH = f"collaboration_mode.settings.{INSTRUCTIONS}"
+INSTRUCTIONS_HISTORY = "collaboration_instructions_history"
 USAGE = (
     "codex-identify-thread: usage error: {detail}; usage: codex-identify-thread.py "
-    "[--accept-cli-version VERSION] [--accept-model MODEL] [--write] SENTINEL SINCE_ISO OLD_THREAD_LOG"
+    f"[--accept-cli-version VERSION] [--accept-model MODEL] [{ACCEPT_NULL}] "
+    "[--write] SENTINEL SINCE_ISO OLD_THREAD_LOG"
 )
 ACCEPT_OPTIONS = {"--accept-cli-version": "VERSION", "--accept-model": "MODEL"}
 
 
-def parse_arguments(arguments: list[str]) -> tuple[str, datetime, Path, bool, dict[str, str]]:
+def parse_arguments(arguments: list[str]) -> tuple[str, datetime, Path, set[str], dict[str, str]]:
     """Parse exactly three operands and the options, without reading state."""
     operands: list[str] = []
-    write = False
+    flags: set[str] = set()
     accept: dict[str, str] = {}
     index = 0
     while index < len(arguments):
         argument = arguments[index]
-        if argument == "--write":
-            if write:
-                raise ValueError("--write specified more than once")
-            write = True
+        if argument in ("--write", ACCEPT_NULL):
+            if argument in flags:
+                raise ValueError(f"{argument} specified more than once")
+            flags.add(argument)
         elif argument in ACCEPT_OPTIONS:
             label = ACCEPT_OPTIONS[argument]
             if argument in accept:
@@ -94,7 +106,7 @@ def parse_arguments(arguments: list[str]) -> tuple[str, datetime, Path, bool, di
         raise ValueError(f"SINCE_ISO is not a valid ISO date and time: {since_iso!r}") from None
     if since.tzinfo is None:
         raise ValueError("SINCE_ISO needs a time-zone offset")
-    return sentinel, since, Path(old_log), write, accept
+    return sentinel, since, Path(old_log), flags, accept
 
 
 def relocate(value: object, old_root: str, new_root: str) -> object:
@@ -121,16 +133,38 @@ def collaboration_without_model(collaboration: object, model: object, side: str)
     return {**fields, "settings": {key: value for key, value in settings.items() if key != "model"}}
 
 
-def read_model_history(active: Path) -> list[dict[str, str]]:
-    """Read the project's existing acceptance history before replacing its active record."""
+def instructions_becoming_null(old: object, new: object, model: object) -> bool:
+    """Test whether just the instruction text changed to an explicit null."""
+    if not isinstance(old, dict) or not isinstance(new, dict) or old.get("mode") != "default":
+        return False
+    old_settings, new_settings = old.get("settings"), new.get("settings")
+    if not isinstance(old_settings, dict) or not isinstance(new_settings, dict):
+        return False
+    old_text = old_settings.get(INSTRUCTIONS)
+    if not isinstance(old_text, str) or not old_text:
+        return False
+    if INSTRUCTIONS not in new_settings or new_settings[INSTRUCTIONS] is not None:
+        return False
+    if "reasoning_effort" not in old_settings or old_settings.get("model") != model:
+        return False
+    return {**old, "settings": {**old_settings, INSTRUCTIONS: None}} == new
+
+
+def read_active_record(active: Path) -> dict[str, object]:
+    """Read the active record before replacing its acceptance histories."""
     try:
         record = json.loads(active.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
+        return {}
     except (OSError, ValueError) as error:
         raise codexlog.LogError(f"cannot read active record: {error}") from None
     if not isinstance(record, dict):
         raise codexlog.LogError("active record is not a JSON object")
+    return record
+
+
+def read_model_history(record: dict[str, object]) -> list[dict[str, str]]:
+    """Validate the previous model acceptances."""
     history = record.get("model_history", [])
     if not isinstance(history, list) or any(
         not isinstance(entry, dict)
@@ -142,14 +176,34 @@ def read_model_history(active: Path) -> list[dict[str, str]]:
     return cast("list[dict[str, str]]", history)
 
 
+def read_instructions_history(record: dict[str, object]) -> list[dict[str, object]]:
+    """Validate the previous acceptances of null instruction text."""
+    history = record.get(INSTRUCTIONS_HISTORY, [])
+    strings = {"accepted_at", "old_thread_id", "new_thread_id", "old_cli_version", "new_cli_version", "old_sha256"}
+    keys = strings | {"field", "new_value"}
+    if not isinstance(history, list) or any(
+        not isinstance(entry, dict)
+        or set(entry) != keys
+        or not all(isinstance(entry[key], str) and entry[key] for key in strings)
+        or entry["field"] != INSTRUCTIONS_PATH
+        or entry["new_value"] is not None
+        or re.fullmatch(r"[0-9a-f]{64}", entry["old_sha256"]) is None
+        for entry in history
+    ):
+        raise codexlog.LogError(f"active record has malformed {INSTRUCTIONS_HISTORY}")
+    return cast("list[dict[str, object]]", history)
+
+
 def main() -> int:
     try:
-        sentinel, since, old_log, write, accept = parse_arguments(sys.argv[1:])
+        sentinel, since, old_log, flags, accept = parse_arguments(sys.argv[1:])
     except ValueError as error:
         print(USAGE.format(detail=error), file=sys.stderr)
         return 2
     accept_cli_version = accept.get("--accept-cli-version")
     accept_model = accept.get("--accept-model")
+    accept_null = ACCEPT_NULL in flags
+    write = "--write" in flags
     try:
         profile = codexlog.load_project_profile()
     except codexlog.ProfileError as error:
@@ -211,7 +265,8 @@ def main() -> int:
         return 1
     try:
         new_cli_version = codexlog.session_cli_version(meta)
-        old_cli_version = codexlog.session_cli_version(codexlog.session_meta(old_recs))
+        old_meta = codexlog.session_meta(old_recs)
+        old_cli_version = codexlog.session_cli_version(old_meta)
     except codexlog.LogError as error:
         print(f"FAIL: {error}")
         return 1
@@ -233,7 +288,7 @@ def main() -> int:
         print(f"  accepted CLI version change: {old_cli_version} -> {new_cli_version}")
     try:
         new, new_sources = codexlog.initial_effective_profile(recs)
-        old, _old_sources = codexlog.latest_effective_profile(old_recs)
+        old, old_sources = codexlog.latest_effective_profile(old_recs)
         new_legacy = codexlog.initial_legacy_profile_keys(recs)
         old_legacy = codexlog.latest_legacy_profile_keys(old_recs)
     except codexlog.LogError as error:
@@ -247,7 +302,8 @@ def main() -> int:
         )
         return 1
     accept_change = model_changed and accept_model is not None
-    old_collaboration, new_collaboration = old["collaboration_mode"], new["collaboration_mode"]
+    original_old_collaboration = old["collaboration_mode"]
+    old_collaboration, new_collaboration = original_old_collaboration, new["collaboration_mode"]
     if accept_change:
         try:
             old_collaboration = collaboration_without_model(old_collaboration, old_model, "old")
@@ -257,7 +313,7 @@ def main() -> int:
             return 1
     # A first chat for another project takes its settings from a chat of
     # another repository: compare them relocated to the selected one.
-    old_cwd = codexlog.session_meta(old_recs).get("cwd")
+    old_cwd = old_meta.get("cwd")
     if isinstance(old_cwd, str) and old_cwd != repository:
         print(f"  profile compared relocated: {old_cwd} -> {repository}")
         old = {k: relocate(v, old_cwd, repository) for k, v in old.items()}
@@ -280,12 +336,22 @@ def main() -> int:
             f"  {'same' if new_context.get(key) == old_context.get(key) else 'diff (diagnostic)'} {key}: "
             f"{json.dumps(new_context.get(key))[:160]}"
         )
-    stopping = differences
+    covered: set[str] = set()
+    if accept_null:
+        if (
+            model_changed
+            or old_sources["collaboration_mode"] != "thread_settings_applied"
+            or new_sources["collaboration_mode"] != "thread_settings_applied"
+            or not instructions_becoming_null(old_collaboration, new_collaboration, old_model)
+        ):
+            print(f"FAIL: {ACCEPT_NULL} does not match the observed collaboration_mode change")
+            return 1
+        covered.add("collaboration_mode")
     if accept_change:
-        covered = {"model"}
+        covered.add("model")
         if old_collaboration == new_collaboration:
             covered.add("collaboration_mode")
-        stopping = [key for key in differences if key not in covered]
+    stopping = [key for key in differences if key not in covered]
     if stopping:
         print("FAIL: behavioural profile differs from the old thread: " + ", ".join(stopping))
         if model_changed and accept_model is None:
@@ -293,10 +359,29 @@ def main() -> int:
         return 1
     if write:
         try:
-            history = read_model_history(active)
+            record = read_active_record(active)
+            model_history = read_model_history(record)
+            instructions_history = read_instructions_history(record)
             recorded_at = datetime.now().astimezone().isoformat(timespec="seconds")
             if accept_change:
-                history.append({"old_model": old_model, "new_model": new_model, "accepted_at": recorded_at})
+                model_history.append({"old_model": old_model, "new_model": new_model, "accepted_at": recorded_at})
+            if accept_null:
+                old_thread_id, new_thread_id = old_meta.get("id"), meta.get("id")
+                if not all(isinstance(value, str) and value for value in (old_thread_id, new_thread_id)):
+                    raise codexlog.LogError("null developer_instructions acceptance requires both session thread IDs")
+                old_text = original_old_collaboration["settings"][INSTRUCTIONS]
+                instructions_history.append(
+                    {
+                        "accepted_at": recorded_at,
+                        "old_thread_id": old_thread_id,
+                        "new_thread_id": new_thread_id,
+                        "old_cli_version": old_cli_version,
+                        "new_cli_version": new_cli_version,
+                        "field": INSTRUCTIONS_PATH,
+                        "old_sha256": hashlib.sha256(old_text.encode("utf-8")).hexdigest(),
+                        "new_value": None,
+                    }
+                )
             codexlog.atomic_write(
                 active,
                 json.dumps(
@@ -309,7 +394,8 @@ def main() -> int:
                         "created": meta["timestamp"],
                         "cli_version": new_cli_version,
                         "cli_version_history": [],
-                        "model_history": history,
+                        "model_history": model_history,
+                        INSTRUCTIONS_HISTORY: instructions_history,
                         "sentinel": sentinel,
                         "recorded_at": recorded_at,
                         "replaces_thread_log": str(old_log),
@@ -319,11 +405,13 @@ def main() -> int:
                 )
                 + "\n",
             )
-        except (codexlog.LogError, OSError) as error:
+        except (codexlog.LogError, OSError, UnicodeError) as error:
             print(f"FAIL: {error}")
             return 1
     if accept_change:
         print(f"  accepted model change: {old_model} -> {new_model}")
+    if accept_null:
+        print(f"  accepted {INSTRUCTIONS_PATH} change: non-empty string -> null")
     if write:
         print(f"written: {active}")
     return 0

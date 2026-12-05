@@ -100,18 +100,20 @@ fine (for example ``/status``). Identify it with
 ``bin/codex-identify-thread.py`` using the sentinel, a time with an explicit
 offset and the prior log when one exists. Exactly one readable candidate and
 no unreadable look-alike are required.
-The optional arguments ``--accept-cli-version VERSION``,
-``--accept-model MODEL`` and ``--write`` may appear before, between or
-after those three operands. A malformed command line is refused before the
-profile, logs or state are read or written.
+The options ``--accept-cli-version VERSION``, ``--accept-model MODEL``,
+``--accept-null-developer-instructions`` and ``--write`` may appear
+before, between or after those three operands. A malformed command line is
+refused before the profile, logs or state are read or written.
 
 If renewal crosses a Codex CLI version, first review the new generated-log
 shape. Then pass ``--accept-cli-version VERSION`` naming the new chat's exact
 version. To change the implementer's model at renewal, pass
-``--accept-model MODEL`` naming the new chat's exact model. The driver
-can pass both options on the same invocation. Outside renewal, review and
-re-pin compatible tools before using ``bin/codex-queue-turn.sh --reanchor-cli``.
-The queue refuses model drift in an existing chat.
+``--accept-model MODEL`` naming the new chat's exact model. To accept the
+reviewed instruction-text transition described below, pass
+``--accept-null-developer-instructions``. Either profile acceptance can
+accompany CLI-version acceptance. Outside renewal, review and re-pin
+compatible tools before using ``bin/codex-queue-turn.sh --reanchor-cli``.
+The queue refuses profile drift in an existing chat.
 
 Write the active record only after identity, effective profile and CLI checks
 pass. Send a materialized ``templates/orientation-brief.md`` as the first
@@ -191,12 +193,13 @@ A new implementer chat
    The person sends one fixed sentinel message that asks the implementer to wait.
 2. The driver identifies it, fail-closed, with
    ``bin/codex-identify-thread.py [--accept-cli-version VERSION]
-   [--accept-model MODEL] [--write] SENTINEL SINCE OLD_LOG``.
-   The options may appear anywhere among the three
-   operands. A candidate is a log that parses completely, comes from the VS Code
-   extension, has the project's working directory, was created after ``SINCE``,
-   and whose first message is the sentinel, in a completed turn. Exactly one
-   candidate and no unreadable look-alike are required.
+   [--accept-model MODEL] [--accept-null-developer-instructions]
+   [--write] SENTINEL SINCE_ISO OLD_THREAD_LOG``.
+   The options may appear anywhere among the three operands. A candidate is
+   a log that parses completely, comes from the VS Code extension, has the
+   project's working directory, was created after ``SINCE_ISO``, and whose
+   first message is the sentinel, in a completed turn. Exactly one candidate
+   and no unreadable look-alike are required.
 3. It compares the settings with the old chat's on the eleven stopping
    keys. The new chat's effective profile uses its initial ``turn_context``
    and only a ``thread_settings_applied`` event inside that initial turn. The
@@ -215,18 +218,36 @@ A new implementer chat
    key, reports its presence in either chat and omits it from new baselines.
    A project's first chat is compared with another project's chat, after
    moving that chat's repository paths to the new repository.
+   The flag ``--accept-null-developer-instructions`` takes no operand and
+   may appear once. Both effective ``collaboration_mode`` values must come from
+   ``thread_settings_applied``, have mode ``default`` and contain a
+   ``settings`` object. The old ``developer_instructions`` must be a non-empty
+   string and the new value must be an explicit JSON ``null``.
+   Both nested models must match their chats' effective model, which must be
+   the same in both chats. This requires a separate renewal for a model change.
+   ``reasoning_effort`` must be present in both objects and equal. Every
+   other collaboration field and stopping value must match under the usual
+   comparison rules. The reverse transition, text edits and an inapplicable
+   flag are refused. The ``DIFF collaboration_mode`` line remains visible and
+   a successful comparison prints the accepted transition.
 4. It reports both chats' ``session_meta`` CLI versions. Equal versions need
    no option. A difference fails closed, before ``--write`` can record
    anything, and tells the driver to verify the changed generated-log shape.
    After that review, the driver reruns identification with
    ``--accept-cli-version VERSION``, where ``VERSION`` must equal the new
-   chat's version exactly. A missing or different value is refused. Both
-   acceptance options can be passed together. The identifier prints an
-   accepted model change. A successful ``--write`` records the new chat,
+   chat's version exactly. A missing or different value is refused.
+   The identifier prints an accepted model change. A successful
+   ``--write`` records the new chat,
    its CLI version and its effective profile as the single active chat.
    It appends each accepted model change to ``model_history`` with the old
-   model, new model and acceptance time. Later renewals carry the history
-   forward. The old chat is never addressed again.
+   model, new model and acceptance time. An accepted instruction-text
+   change stores the new profile with the nested null intact and appends
+   to ``collaboration_instructions_history``. Each entry stores the
+   acceptance time, both thread IDs and session CLI versions, the field
+   path, the SHA-256 of the old text's UTF-8 bytes and the new null value.
+   Later renewals carry both histories forward. Malformed history refuses
+   the write. A dry run leaves the active record untouched. The old chat
+   is never addressed again.
 5. It sends a read-only orientation turn: the implementer reads the
    instructions and the current state, and restates in its own words its
    role, the escalation rule, the protocol, the JSON contract and the next
@@ -258,5 +279,10 @@ refusal changes independently reviewed, and re-pins the approved tools.
 
 Only then does it run ``bin/codex-queue-turn.sh --reanchor-cli``. That separate
 locked operation prints both versions, retains the old value with a timestamp
-in ``cli_version_history``, and atomically updates the anchor. The next ordinary
-queue invocation performs the version check again.
+in ``cli_version_history``, and atomically updates the anchor. Before
+re-anchoring it applies the same profile checks as ordinary queueing,
+including the latest non-null settings value per stopping key after the
+last context. If a chat with a text baseline starts showing a nested null
+before re-anchoring, the operation refuses. Renew the chat to accept that
+transition. The next ordinary queue invocation performs the version check
+again.

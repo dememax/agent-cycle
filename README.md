@@ -81,7 +81,7 @@ the authoritative tool versions are in
 
 | Tool | Purpose |
 |---|---|
-| `bin/codex-identify-thread.py` | Identify a new visible Codex chat by its first message, fail-closed, check its effective profile, require explicit acceptance of a changed CLI version, and record that version |
+| `bin/codex-identify-thread.py` | Identify a new visible Codex chat by its first message, check its effective profile and CLI version, and record the chat and any accepted profile change |
 | `bin/codex-queue-turn.sh` | Queue one turn into the single active chat under a lock, enforcing its profile and CLI-version anchors; implemented in `codex-queue-turn.py` |
 | `bin/audit-turn.py` | After a turn: list escalated commands and validate one strict JSON object from the final message or an opt-in, turn-bound result file |
 | `bin/github-snapshot.sh` | Snapshot the HEAD, refs and status of each repository under `~/github/*/` and `~/github/*/*/`, failing closed on an incomplete Git query |
@@ -237,11 +237,13 @@ exit status 2 before writing anything. `AGENT_CYCLE_REPO`, `AGENT_CYCLE_STATE`
 and `S0_STATE_DIR` are retired and must be unset.
 
 The queue refuses an active-chat record that belongs to another repository
-and checks settings events after the last turn context for profile drift.
+and checks the latest non-null settings value per stopping key after the
+last turn context for profile drift.
 A project's first chat can be identified against a chat of another project:
 its settings are compared after moving that chat's repository paths to the
-profile's repository. A model switch requires an explicit acceptance at
-renewal. All other stopping settings must match. The identifier, queue
+profile's repository. A model switch and a default collaboration instruction
+string becoming null each require explicit acceptance at renewal. All other
+stopping settings must match. The identifier, queue
 and audit load the same profile at startup; the log reader, snapshot, usage
 report, result-schema reader and push-gate tools do not require one.
 
