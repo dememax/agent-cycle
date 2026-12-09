@@ -9,6 +9,8 @@ import re
 import tomllib
 from pathlib import Path, PurePosixPath
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "cold-reader-manifest.toml"
 GLOSSARY = ROOT / "docs" / "glossary.rst"
@@ -45,6 +47,18 @@ COMMON_TEMPLATE_MARKERS = (
     "<repository>",
     "<pinned-tools>/schemas/",
 )
+
+
+@pytest.mark.parametrize("name", TEMPLATE_NAMES)
+def test_template_rules_forbid_read_only_network(name: str) -> None:
+    """Every brief gives the driver responsibility for remote verification."""
+    template = (ROOT / "templates" / name).read_text(encoding="utf-8")
+    rules = template.split("**4. Rules.**", 1)[1].split("**5. Final message.**", 1)[0]
+    required = (
+        "No network of any kind, read-only use included: no Git remote command, no connector or app tool "
+        "(`mcp__…`), no web access; the remote's state is the driver's to verify."
+    )
+    assert required in rules.splitlines()
 
 
 def _python_environment_variables() -> set[str]:
