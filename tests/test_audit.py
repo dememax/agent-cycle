@@ -241,6 +241,7 @@ def test_result_file_audits_bytes_independent_of_final_message(
         "final message: absent (0 bytes)" if cut else f"final message: present ({len(receipt.encode())} bytes)"
     )
     assert result.stdout.splitlines() == [
+        "connector calls: 0",
         "approvals_reviewer: None",
         *(["TURN ERROR: simulated_failure: cut final message"] if cut else []),
         expected_final,
@@ -321,7 +322,7 @@ def test_default_audit_keeps_last_assistant_message_with_phases(
         ],
     )
 
-    assert (code, stdout, stderr) == (0, "approvals_reviewer: None\nresult: valid\n", "")
+    assert (code, stdout, stderr) == (0, "connector calls: 0\napprovals_reviewer: None\nresult: valid\n", "")
     assert (output / "final-reply.md").read_bytes() == VALID_RESULT.encode("utf-8")
     assert (output / "result.json").read_bytes() == b'{\n  "status": "ok"\n}'
 
@@ -729,7 +730,7 @@ def test_escalation_display_escapes_control_characters(
 
     assert code == expected_code
     assert f"git commit -m generated{escaped}git push origin main" in stdout
-    assert len(stdout.splitlines()) == 3
+    assert len(stdout.splitlines()) == 4
 
 
 @pytest.mark.parametrize(
@@ -758,7 +759,7 @@ def test_workdir_display_escapes_control_characters(
 
     assert code == 1
     assert f"[/generated/project{escaped}forged]" in stdout
-    assert len(stdout.splitlines()) == 3
+    assert len(stdout.splitlines()) == 4
 
 
 @pytest.mark.parametrize(
@@ -793,7 +794,7 @@ def test_turn_error_display_escapes_control_characters(
 
     assert code == 4
     assert (f"TURN ERROR: generated-kind{escaped}forged-kind: generated-message{escaped}forged-message") in stdout
-    assert len(stdout.splitlines()) == 3
+    assert len(stdout.splitlines()) == 4
 
 
 @pytest.mark.parametrize(

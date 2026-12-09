@@ -115,17 +115,20 @@ are, not a sandbox:
 
 1. The prompt allows escalating only ``git add`` and ``git commit``,
    with the project's repository as the working directory. Anything else
-   means stop.
-2. The audit (``bin/audit-turn.py``) lists the escalated commands after
-   the turn and exits non-zero on any command outside the allowlist, on
-   anything it cannot parse unambiguously, or on a result that fails its
-   checks. Its scope: every structured function call, and every source
+   means stop. The prompt forbids network use, including read-only calls
+   through connectors.
+2. The audit (``bin/audit-turn.py``) lists escalated commands and
+   runtime-recorded connector calls after the turn. It exits non-zero on
+   a command outside the allowlist, an escalation it cannot parse, a
+   recorded connector call or a result that fails its checks. For
+   escalations its scope includes every structured function call and every source
    tool call whose text contains ``sandbox_permissions`` or
    ``require_escalated``. A property name built by concatenation or
    encoding is outside that scope; the prompt forbids it. The audit is the
    primary detector of a forbidden push. Commands are tokenized as shell
    syntax; other operators, redirections and expansions are flagged, and
-   ``git commit --amend`` needs the turn's exact authorization.
+   ``git commit --amend`` needs the turn's exact authorization. Connector
+   calls the runtime does not record are outside the audit's scope.
 3. Snapshots of each repository under ``~/github/*/`` and
    ``~/github/*/*/``, before and after the turn
    (``bin/github-snapshot.sh``): HEAD, the refs (including remote-tracking

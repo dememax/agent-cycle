@@ -22,6 +22,14 @@ SNAPSHOT_LINE = re.compile(
 )
 ESCALATION_LINE = re.compile(r"^(?:[0-9]{2}:[0-9]{2}:[0-9]{2}|) ESCALATION (?P<result>ok |BAD) \[.*\] .*$")
 COMPACTION_LINE = re.compile(r"^COMPACTION at line (?P<line>[1-9][0-9]*) \((?P<time>[0-9]{2}:[0-9]{2}:[0-9]{2}|)\)$")
+AUDIT_STRING_OR_NULL = r'(?:null|"(?:[^"\\\r\n]|\\.)*")'
+CONNECTOR_CALL_LINE = re.compile(
+    rf"^CONNECTOR CALL at line [1-9][0-9]*: server={AUDIT_STRING_OR_NULL} tool={AUDIT_STRING_OR_NULL}"
+    rf" read_only_hint=(?:true|false|unknown) call_id={AUDIT_STRING_OR_NULL}"
+    r"(?: missing=invocation\.(?:server(?:,invocation\.tool)?|tool))?$"
+)
+CONNECTOR_MENTION_LINE = re.compile(r"^CONNECTOR MENTION at line [1-9][0-9]*: mcp__[A-Za-z0-9_-]+$")
+CONNECTOR_COUNT_LINE = re.compile(r"^connector calls: (0|[1-9][0-9]*)$")
 FINAL_MESSAGE_LINE = re.compile(r"^final message: (?:absent \(0 bytes\)|present \([0-9]+ bytes\))$")
 RESULT_FILE_LINE = re.compile(
     r'^result file: (?P<source>"(?:[^"\\]|\\.)*"); '
@@ -50,6 +58,7 @@ class Audit:
     log_error: str | None
     exit_status: int | None
     compactions: tuple[str, ...]
+    connectors: tuple[str, ...]
 
 
 def read_required(turn: Path, name: str) -> str:
@@ -92,6 +101,8 @@ def parse_audit(path: Path, content: str) -> Audit:
     ok = 0
     bad = 0
     compactions = []
+    connectors = []
+    connector_count = 0
     while index < len(lines):
         match = ESCALATION_LINE.fullmatch(lines[index])
         if match is not None:
@@ -105,6 +116,15 @@ def parse_audit(path: Path, content: str) -> Audit:
             compactions.append(lines[index])
             index += 1
             continue
+        if CONNECTOR_CALL_LINE.fullmatch(lines[index]):
+            connectors.append(lines[index])
+            connector_count += 1
+            index += 1
+            continue
+        if CONNECTOR_MENTION_LINE.fullmatch(lines[index]):
+            connectors.append(lines[index])
+            index += 1
+            continue
         break
 
     if index < len(lines) and lines[index].startswith("LOG ERROR: ") and lines[index] != "LOG ERROR: ":
@@ -115,8 +135,18 @@ def parse_audit(path: Path, content: str) -> Audit:
         match = re.fullmatch(r"audit exit ([0-9]+)", lines[index])
         if match is None or index + 1 != len(lines):
             raise InputError(path, "cannot parse")
-        return Audit(ok, bad, "unavailable", None, None, log_error, int(match.group(1)), tuple(compactions))
+        return Audit(
+            ok, bad, "unavailable", None, None, log_error, int(match.group(1)), tuple(compactions), tuple(connectors)
+        )
 
+    count = CONNECTOR_COUNT_LINE.fullmatch(lines[index]) if index < len(lines) else None
+    if count is not None:
+        if count.group(1) != str(connector_count):
+            raise InputError(path, "cannot parse")
+        connectors.append(lines[index])
+        index += 1
+    elif connectors:
+        raise InputError(path, "cannot parse")
     if index >= len(lines) or not lines[index].startswith("approvals_reviewer:"):
         raise InputError(path, "cannot parse")
     index += 1
@@ -156,7 +186,7 @@ def parse_audit(path: Path, content: str) -> Audit:
         index += 1
     if index != len(lines):
         raise InputError(path, "cannot parse")
-    return Audit(ok, bad, result, turn_error, result_source, None, exit_status, tuple(compactions))
+    return Audit(ok, bad, result, turn_error, result_source, None, exit_status, tuple(compactions), tuple(connectors))
 
 
 def parse_snapshot(path: Path, content: str) -> dict[str, dict[str, str]]:
@@ -320,6 +350,7 @@ def main(arguments: list[str]) -> int:
         audit_facts += "; exit status not recorded" if audit.exit_status is None else f"; exit {audit.exit_status}"
         bullets.append(audit_facts)
         bullets.extend(f"- {line}" for line in audit.compactions)
+        bullets.extend(f"- {line}" for line in audit.connectors)
         bullets.extend(snapshot_bullets(before, after))
         bullets.append("- result.json: absent" if result is None else parse_result(turn / "result.json", result))
         bullets.extend(["- usage-row.txt: absent"] if usage is None else parse_usage(turn / "usage-row.txt", usage))

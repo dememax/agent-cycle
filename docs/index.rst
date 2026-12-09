@@ -54,7 +54,7 @@ Tests
    only generated logs and a fake Codex CLI.
 
 Done in the first work package
-   The tests; the audit's fail-closed escalation parser and complete result
+   The tests; the audit's escalation parser, connector listing and complete result
    validation; the public-content push gate; fail-closed repository
    snapshots; usage and renewal facts; the initial lint debt; and project
    profiles.

@@ -99,8 +99,8 @@ They do not imply that its guards are a security boundary.
       comparison and independent review.
 
    bin/audit-turn.py
-      The tool that enumerates escalations, extracts the final JSON object and
-      validates it against the selected schema after a turn.
+      The tool that lists escalations and runtime-recorded connector calls,
+      then validates the turn's JSON result against the selected schema.
 
    bin/validate.py
       The tool that executes a profile's ordered validation steps once and

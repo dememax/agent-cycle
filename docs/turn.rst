@@ -250,18 +250,40 @@ After the turn
 
    For every top-level ``compacted`` record after ``START_LINE`` and through
    this turn's ``task_complete``, it prints ``COMPACTION at line N
-   (HH:MM:SS)``. A compaction does not change the exit status. The status is a
-   set of bits: 1 for an escalation outside the allowlist, or one it cannot
+   (HH:MM:SS)``. A compaction does not change the exit status.
+
+   For each runtime-recorded connector call it prints
+   ``CONNECTOR CALL at line N: server=SERVER tool=TOOL read_only_hint=HINT
+   call_id=ID``. The line number is that of the first record for the call.
+   The audit matches ``mcp_tool_call_begin`` and ``mcp_tool_call_end`` to the
+   selected turn by ``turn_id``, or by position between the selected start
+   and its own completion when the field is absent. Records with the same
+   readable ``call_id`` count once. Direct response items whose tool name
+   starts with ``mcp__`` also count. Missing metadata appears as ``null``,
+   and an unavailable read-only hint appears as ``unknown``. A malformed
+   runtime invocation still counts and names the missing fields after
+   ``missing=``. A complete scan prints ``connector calls: N``, including
+   zero.
+
+   A literal identifier in a tool call's input or arguments produces
+   ``CONNECTOR MENTION at line N: IDENTIFIER`` without setting an exit bit.
+   The audit covers the calls the runtime records.
+
+   Usage errors exit with status 16. The audit status is a set of bits:
+   1 for an escalation outside the allowlist, or one it cannot
    parse unambiguously within its scope
    (:doc:`design`, Guards); 2 for a failed result check, including file
    checks, strict JSON parsing, schema validation and unsupported schema
    keywords (:doc:`design`, Contracts); 4 for a turn that ended on an
    error, such as a usage limit; 8 for a rollout
    log record that is blank, malformed, not an object or unfinished when
-   consumed, for invalid UTF-8, or for a log that cannot be read. On a log
-   error it prints any escalation lines already established, then exactly
-   one ``LOG ERROR: DETAIL`` line. It preserves an already established bit
-   1 and writes no new reply or result. Otherwise, it reports
+   consumed, for invalid UTF-8, or for a log that cannot be read; 32 for
+   any recorded connector call, including one with a malformed invocation.
+   Zero is clean. On a log error it prints established escalation,
+   compaction, connector call and mention lines, then exactly one
+   ``LOG ERROR: DETAIL`` line. It omits the final connector count, preserves
+   any established bits 1 and 32, and writes no new reply or result.
+   Otherwise, it reports
    ``result: valid`` or ``result: INVALID: DETAIL``. A terminal error
    produces ``TURN ERROR: KIND: MESSAGE`` and bit 4 independently of
    the result verdict. A valid file and a cut final message with a terminal
@@ -271,9 +293,10 @@ After the turn
    Save its standard output in ``audit.txt``, then append ``audit exit N``
    with the command's exit status; the record generator never infers it. The
    record generator accepts the normal audit grammar or the early log-error
-   grammar (established escalation and compaction lines, one ``LOG ERROR:
-   DETAIL`` line and the saved exit), and preserves the compactions, error and
-   status in the factual record. It records file provenance or the saved
+   grammar (established escalation, compaction and connector lines, one
+   ``LOG ERROR: DETAIL`` line and the saved exit). It preserves the
+   compactions, connector facts, error and status in the factual record.
+   It records file provenance or the saved
    final message as the result source beside the turn error. A malformed
    compaction line is a parse failure.
    Displayed commands, working directories and turn errors escape control and

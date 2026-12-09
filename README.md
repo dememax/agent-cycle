@@ -71,8 +71,10 @@ the authoritative tool versions are in
   its scope: every structured function call, and every source tool call
   whose text names the escalation property. It fails closed on anything
   there it cannot parse unambiguously; a property name built by
-  concatenation or encoding is outside its scope. Repository snapshots are
-  compared too. The guards detect violations within their documented scope,
+  concatenation or encoding is outside its scope. The audit also lists
+  runtime-recorded connector calls and flags them, including read-only
+  calls. A call the runtime does not record is outside the audit's scope.
+  Repository snapshots are compared too. The guards detect violations within their documented scope,
   after the fact; they prevent nothing, and a violation outside that scope
   can go unseen. An approved escalation runs outside the implementer's
   sandbox.
@@ -83,7 +85,7 @@ the authoritative tool versions are in
 |---|---|
 | `bin/codex-identify-thread.py` | Identify a new visible Codex chat by its first message, check its effective profile and CLI version, and record the chat and any accepted profile change |
 | `bin/codex-queue-turn.sh` | Queue one turn into the single active chat under a lock, enforcing its profile and CLI-version anchors; implemented in `codex-queue-turn.py` |
-| `bin/audit-turn.py` | After a turn: list escalated commands and validate one strict JSON object from the final message or an opt-in, turn-bound result file |
+| `bin/audit-turn.py` | After a turn: list escalations and runtime-recorded connector calls, and validate one strict JSON object from the final message or a turn-bound result file |
 | `bin/github-snapshot.sh` | Snapshot the HEAD, refs and status of each repository under `~/github/*/` and `~/github/*/*/`, failing closed on an incomplete Git query |
 | `bin/turn-usage.py` | One turn's usage and renewal facts for both agents; the rollout is read strictly through that turn's completion, and an optional previous turn is read-only |
 | `bin/read-section.py` | Read one Markdown or reStructuredText section exactly, refusing missing or ambiguous headings and invalid inputs |

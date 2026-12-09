@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.14
 # Copyright (C) 2026 Maxime P. DEMENTYEV
 # SPDX-License-Identifier: GPL-3.0-only
-# Post-turn audit of escalations and the JSON result — agent-cycle project
+# Post-turn audit of escalations, connector calls and the JSON result — agent-cycle project
 """Audit one queued turn of the visible Codex thread.
 
 Usage: audit-turn.py [--result-file PATH] THREAD_LOG START_LINE SCHEMA OUT_DIR
@@ -12,6 +12,9 @@ Reads the rollout log from START_LINE, and:
 - lists every escalated command (sandbox_permissions: require_escalated) and
   flags any that is not `git add` / `git commit` inside the selected
   profile's repository;
+- lists and counts runtime-recorded connector calls, including direct tool
+  calls with an ``mcp__`` name. Literal identifiers in tool-call input or
+  arguments are listed as mentions and do not affect status;
 - by default, saves the turn's last assistant message regardless of phase
   to OUT_DIR/final-reply.md and, if it parses as one strict JSON object, to
   OUT_DIR/result.json, then validates it recursively against the supported
@@ -32,12 +35,16 @@ The option may appear anywhere among the operands.
 Malformed operands are a one-line usage error with status 16. A selected
 project-profile configuration error has the established status 2. Otherwise,
 exit status is a bit set: 1 escalation outside the allowlist, 2 result invalid,
-4 the turn ended on an error (e.g. usage_limit_exceeded), 8 log error; 0 clean.
+4 the turn ended on an error (e.g. usage_limit_exceeded), 8 log error,
+32 a recorded connector call (including one with missing invocation
+fields). Zero is clean. On a log error, established connector lines and
+their status bit survive, without a final count.
 
 Custom-tool source is inspected only when its raw text contains
 ``sandbox_permissions`` or ``require_escalated``. This matches the tool-call
 protocol's literal property names; a deliberately concatenated or encoded key
 is outside the audit's detectable scope and must not be used.
+The audit cannot see a connector call the runtime does not record.
 """
 
 import errno
@@ -48,6 +55,7 @@ import re
 import shlex
 import stat
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -581,6 +589,104 @@ def function_escalations(raw: object) -> tuple[list[Escalation], list[str]]:
     return [(command, workdir)], []
 
 
+CONNECTOR_EVENTS = ("mcp_tool_call_begin", "mcp_tool_call_end")
+CONNECTOR_NAME = re.compile(r"(?<![\w$])mcp__[A-Za-z0-9_-]+")
+TOOL_CALLS = ("custom_tool_call", "function_call")
+
+
+def readable_string(value: object) -> str | None:
+    """Keep a non-blank rollout field as recorded."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+@dataclass
+class ConnectorCall:
+    """The first line and the known metadata for one recorded call."""
+
+    line: int
+    server: str | None
+    tool: str | None
+    read_only_hint: bool | None
+    call_id: str | None
+    missing: set[str]
+
+    def merge(self, other: ConnectorCall) -> None:
+        """Fill gaps from another event and retain any malformed invocation evidence."""
+        self.server = self.server or other.server
+        self.tool = self.tool or other.tool
+        if self.read_only_hint is None:
+            self.read_only_hint = other.read_only_hint
+        self.missing.update(other.missing)
+
+    def display(self) -> str:
+        """Render metadata on a single line without including arguments or results."""
+        hint = "unknown" if self.read_only_hint is None else json.dumps(self.read_only_hint)
+        missing = " missing=" + ",".join(sorted(self.missing)) if self.missing else ""
+        return (
+            f"CONNECTOR CALL at line {self.line}: server={json.dumps(self.server)} tool={json.dumps(self.tool)} "
+            f"read_only_hint={hint} call_id={json.dumps(self.call_id)}{missing}"
+        )
+
+
+def connector_call(line: int, runtime: bool, payload: dict[str, object]) -> ConnectorCall | None:
+    """Recognize a runtime event or a direct connector tool name."""
+    missing: set[str] = set()
+    if runtime:
+        invocation = payload.get("invocation")
+        fields = invocation if isinstance(invocation, dict) else {}
+        server = readable_string(fields.get("server"))
+        tool = readable_string(fields.get("tool"))
+        if server is None:
+            missing.add("invocation.server")
+        if tool is None:
+            missing.add("invocation.tool")
+    else:
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.startswith("mcp__"):
+            return None
+        first, separator, last = name.removeprefix("mcp__").partition("__")
+        server = readable_string(first) if separator else None
+        tool = readable_string(last if separator else first)
+    hint = payload.get("read_only_hint")
+    return ConnectorCall(
+        line, server, tool, hint if isinstance(hint, bool) else None, readable_string(payload.get("call_id")), missing
+    )
+
+
+def report_connectors(
+    observations: list[tuple[int, bool, dict[str, object]]], turn_id: object, started_line: int | None
+) -> int:
+    """Print attributed calls and mentions from the consumed prefix of the rollout."""
+    calls: dict[str | int, ConnectorCall] = {}
+    mentions: list[tuple[int, str]] = []
+    selected_id = readable_string(turn_id)
+    for line, runtime, payload in observations:
+        if "turn_id" in payload:
+            if selected_id is None or payload["turn_id"] != selected_id:
+                continue
+        elif (started_line is None and runtime) or (started_line is not None and line <= started_line):
+            continue
+        call = connector_call(line, runtime, payload)
+        if call is not None:
+            key = call.call_id if call.call_id is not None else line
+            if key in calls:
+                calls[key].merge(call)
+            else:
+                calls[key] = call
+        if not runtime and payload.get("type") in TOOL_CALLS:
+            identifiers = dict.fromkeys(
+                name
+                for field in ("input", "arguments")
+                if isinstance(raw := payload.get(field), str)
+                for name in CONNECTOR_NAME.findall(raw)
+            )
+            mentions.extend((line, f"CONNECTOR MENTION at line {line}: {name}") for name in identifiers)
+    facts = [(call.line, call.display()) for call in calls.values()] + mentions
+    for _, fact in sorted(facts, key=lambda item: item[0]):
+        print(fact)
+    return len(calls)
+
+
 class ResultFileError(ValueError):
     """The selected file or the turn used to verify it is unavailable."""
 
@@ -666,6 +772,8 @@ last_final_answer: str | None = None
 has_assistant_phase = False
 started: TurnBoundary | None = None
 completed: TurnBoundary | None = None
+started_line: int | None = None
+connector_observations: list[tuple[int, bool, dict[str, object]]] = []
 log_problem = None
 result_path = Path(out) / "result.json"
 try:
@@ -678,9 +786,16 @@ try:
             print(f"COMPACTION at line {index + 1} ({display_command(clock)})")
         payload = e.get("payload")
         p = payload if isinstance(payload, dict) else {}
+        runtime_connector = e.get("type") == "event_msg" and p.get("type") in CONNECTOR_EVENTS
+        name = p.get("name")
+        if runtime_connector or (
+            e.get("type") == "response_item"
+            and (p.get("type") in TOOL_CALLS or (isinstance(name, str) and name.startswith("mcp__")))
+        ):
+            connector_observations.append((index + 1, runtime_connector, p))
         if e.get("type") == "turn_context":
             reviewer = p.get("approvals_reviewer")
-        if p.get("type") in ("custom_tool_call", "function_call"):
+        if p.get("type") in TOOL_CALLS:
             raw = p.get("arguments") or p.get("input") or ""
             if p.get("type") == "function_call":
                 escalations, problems = function_escalations(raw)
@@ -702,13 +817,16 @@ try:
                 )
                 if not ok:
                     esc_bad.append(cmd)
-        if result_source is not None and e.get("type") == "event_msg" and p.get("type") == "task_started":
+        if e.get("type") == "event_msg" and p.get("type") == "task_started":
             if started is not None:
                 # Another turn started before the first finished.
                 break
             started = p.get("turn_id"), e.get("timestamp")
+            started_line = index + 1
         if p.get("type") == "task_complete" and (result_source is None or e.get("type") == "event_msg"):
             completed = p.get("turn_id"), e.get("timestamp")
+            if started is not None and readable_string(started[0]) is not None and started[0] != completed[0]:
+                continue
             if p.get("error") and (result_source is None or started is None or started[0] == completed[0]):
                 err = p["error"]
                 turn_error = (err.get("codex_error_info") or "error", err.get("message", ""))
@@ -730,13 +848,19 @@ except OSError as error:
     log_problem = f"{log}: cannot read ({error})"
 except UnicodeError as error:
     log_problem = f"{log}: invalid UTF-8 ({error})"
+turn_boundary = started or completed
+connector_count = report_connectors(
+    connector_observations, turn_boundary[0] if turn_boundary is not None else None, started_line
+)
+connector_status = 32 if connector_count else 0
 if log_problem is not None:
     print(f"LOG ERROR: {log_problem}")
     try:
         clear_result(result_path)
     except ResultFileError as error:
         print(f"audit-turn: {error}", file=sys.stderr)
-    sys.exit(8 | (1 if esc_bad else 0))
+    sys.exit(8 | connector_status | (1 if esc_bad else 0))
+print(f"connector calls: {connector_count}")
 print("approvals_reviewer:", reviewer)
 if turn_error:
     # A turn that ended on an error (usage limit, auth, ...) is an incident in
@@ -816,4 +940,4 @@ if result is not None and schema is not None:
     except Exception as error:
         invalid.append(f"result check failed: {type(error).__name__}: {error}")
 print("result:", "valid" if not invalid else "INVALID: " + "; ".join(invalid))
-sys.exit((1 if esc_bad else 0) + (2 if invalid else 0) + (4 if turn_error else 0))
+sys.exit(connector_status | (1 if esc_bad else 0) | (2 if invalid else 0) | (4 if turn_error else 0))
