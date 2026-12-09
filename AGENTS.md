@@ -81,7 +81,7 @@ Development and validation use these versions:
 | pytest | 9.2.0 | Python Package Index | `python3.14 -m pytest --version` |
 | Sphinx | 9.2.0 | Python Package Index | `python3.14 -c 'import sphinx; print(sphinx.__version__)'` |
 | ShellCheck | 0.11.0 | system distribution | `shellcheck --version` |
-| check_rst | 0.7.5 | release `0.7.5` in its public repository | `check_rst --version` |
+| check_rst | 0.7.6 | release `0.7.6` in its public repository | `check_rst --version` |
 | check_formatting | 0.5.5 | release `0.5.5` in its public repository | `check_formatting --version` |
 | Prettier | 3.9.10 | npm registry through `package-lock.json` | `./node_modules/.bin/prettier --version` |
 
