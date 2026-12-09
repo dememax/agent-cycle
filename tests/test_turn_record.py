@@ -274,6 +274,39 @@ def test_malformed_compaction_line_fails_closed(tmp_path: Path) -> None:
     assert result.stderr == f"turn-record: {turn / 'audit.txt'}: cannot parse\n".encode()
 
 
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        pytest.param(
+            "connector calls: 0\n", "approvals_reviewer: auto_review\nresult: valid\naudit exit 0\n", id="zero"
+        ),
+        pytest.param(
+            'CONNECTOR CALL at line 2: server=null tool=null read_only_hint=unknown call_id="example-call" '
+            "missing=invocation.server,invocation.tool\n"
+            "CONNECTOR MENTION at line 3: mcp__example_server__example_tool\n"
+            "connector calls: 1\n",
+            "approvals_reviewer: auto_review\nresult: valid\naudit exit 32\n",
+            id="call-and-mention",
+        ),
+        pytest.param(
+            'CONNECTOR CALL at line 2: server="example_server" tool="example.tool" read_only_hint=true '
+            'call_id="example-call"\n',
+            "LOG ERROR: generated malformed rollout line\naudit exit 40\n",
+            id="log-error",
+        ),
+    ],
+)
+def test_connector_facts_are_preserved_in_turn_record(tmp_path: Path, prefix: str, suffix: str) -> None:
+    """The record generator accepts the new audit grammar and retains its connector facts."""
+    turn = create_turn(tmp_path, audit=prefix + suffix)
+    result = run_record(turn)
+
+    assert result.returncode == 0, result.stderr
+    for line in prefix.splitlines():
+        assert f"- {line}\n" in result.stdout.decode()
+    assert f"; exit {suffix.splitlines()[-1].removeprefix('audit exit ')}\n" in result.stdout.decode()
+
+
 def test_audit_requires_lf_separators(tmp_path: Path) -> None:
     """CRLF cannot masquerade as the audit transcript's LF grammar."""
     turn = create_turn(

@@ -1455,6 +1455,199 @@ def test_incomplete_later_turn_after_own_completion_is_ignored(
     assert json.loads((output / "result.json").read_text(encoding="utf-8")) == {"status": "ok"}
 
 
+def connector_event(phase: str = "end", *, turn_id: str | None = "turn-audit", **fields: object) -> dict[str, object]:
+    """Generate an event with the runtime's connector-call envelope."""
+    payload: dict[str, object] = {
+        "type": f"mcp_tool_call_{phase}",
+        "call_id": "example-call",
+        "invocation": {"server": "example_server", "tool": "example.tool"},
+        "read_only_hint": True,
+    }
+    if turn_id is not None:
+        payload["turn_id"] = turn_id
+    return record("event_msg", payload | fields)
+
+
+EXAMPLE_CONNECTOR = 'server="example_server" tool="example.tool" read_only_hint=true call_id="example-call"'
+
+
+@pytest.mark.parametrize(
+    ("records", "count", "facts"),
+    [
+        pytest.param([], 0, [], id="none"),
+        pytest.param([connector_event()], 1, [f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}"], id="end-only"),
+        pytest.param(
+            [connector_event("begin"), connector_event()],
+            1,
+            [f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}"],
+            id="paired",
+        ),
+        pytest.param(
+            [connector_event("begin", read_only_hint=None), connector_event()],
+            1,
+            [f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}"],
+            id="end-supplies-hint",
+        ),
+        pytest.param(
+            [connector_event(turn_id="turn-earlier"), connector_event(turn_id="turn-later")],
+            0,
+            [],
+            id="other-turn-ids",
+        ),
+        pytest.param(
+            [connector_event(turn_id=None)],
+            1,
+            [f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}"],
+            id="no-turn-id-inside",
+        ),
+        pytest.param(
+            [
+                record(
+                    "response_item",
+                    {
+                        "type": "function_call",
+                        "name": "mcp__example_server__example_tool",
+                        "call_id": "example-direct",
+                        "arguments": "{}",
+                    },
+                )
+            ],
+            1,
+            [
+                'CONNECTOR CALL at line 2: server="example_server" tool="example_tool" '
+                'read_only_hint=unknown call_id="example-direct"'
+            ],
+            id="direct",
+        ),
+        pytest.param(
+            [
+                connector_event(invocation=None),
+                connector_event(invocation={"server": "example_server"}, call_id="example-second"),
+                connector_event(invocation={"tool": "example.tool"}, call_id="example-third"),
+            ],
+            3,
+            [
+                'CONNECTOR CALL at line 2: server=null tool=null read_only_hint=true call_id="example-call" '
+                "missing=invocation.server,invocation.tool",
+                'CONNECTOR CALL at line 3: server="example_server" tool=null read_only_hint=true '
+                'call_id="example-second" missing=invocation.tool',
+                'CONNECTOR CALL at line 4: server=null tool="example.tool" read_only_hint=true '
+                'call_id="example-third" missing=invocation.server',
+            ],
+            id="malformed-invocations",
+        ),
+        pytest.param(
+            [connector_event("begin", invocation=None), connector_event()],
+            1,
+            [f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR} missing=invocation.server,invocation.tool"],
+            id="malformed-paired",
+        ),
+        pytest.param(
+            [connector_event("begin", call_id=None, read_only_hint=False), connector_event(call_id=None)],
+            2,
+            [
+                'CONNECTOR CALL at line 2: server="example_server" tool="example.tool" '
+                "read_only_hint=false call_id=null",
+                'CONNECTOR CALL at line 3: server="example_server" tool="example.tool" '
+                "read_only_hint=true call_id=null",
+            ],
+            id="missing-call-ids",
+        ),
+        pytest.param(
+            [
+                tool_input('text("mcp__example_server__example_tool", "mcp__example_server__example_tool")'),
+                function_call({"literal": "mcp__example_server__other_tool"}),
+                assistant_message("mcp__example_server__message_only"),
+            ],
+            0,
+            [
+                "CONNECTOR MENTION at line 2: mcp__example_server__example_tool",
+                "CONNECTOR MENTION at line 3: mcp__example_server__other_tool",
+            ],
+            id="mentions-only",
+        ),
+    ],
+)
+def test_audit_connector_facts(
+    isolated_env: IsolatedEnvironment,
+    tmp_path: Path,
+    records: list[dict[str, object]],
+    count: int,
+    facts: list[str],
+) -> None:
+    """Only recorded calls contribute bit 32, including malformed runtime events."""
+    code, stdout, stderr, _output = run_audit(
+        isolated_env, tmp_path, completed_log(task_started("turn-audit"), *records)
+    )
+
+    assert code == (32 if count else 0), (stdout, stderr)
+    assert [line for line in stdout.splitlines() if line.startswith("CONNECTOR ")] == facts
+    assert f"connector calls: {count}\n" in stdout
+    assert "result: valid\n" in stdout
+
+
+def test_connector_attribution_uses_physical_turn_window(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    """A missing turn ID needs the selected turn's actual start and completion."""
+    records = [
+        task_started("turn-earlier"),
+        connector_event(turn_id="turn-earlier"),
+        task_complete("turn-earlier"),
+        connector_event(turn_id=None),
+        task_started("turn-audit"),
+        task_complete("turn-stray"),
+        connector_event(turn_id=None),
+        assistant_message(VALID_RESULT),
+        task_complete("turn-audit"),
+        connector_event(turn_id=None),
+        task_started("turn-later"),
+        connector_event(turn_id="turn-later"),
+        task_complete("turn-later"),
+    ]
+    code, stdout, stderr, _output = run_audit(isolated_env, tmp_path, records, start=3)
+
+    assert code == 32, (stdout, stderr)
+    assert [line for line in stdout.splitlines() if line.startswith("CONNECTOR ")] == [
+        f"CONNECTOR CALL at line 7: {EXAMPLE_CONNECTOR}"
+    ]
+    assert "connector calls: 1\n" in stdout
+    assert "result: valid\n" in stdout
+
+
+def test_connector_bit_combines_with_forbidden_escalation(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    records = completed_log(
+        task_started("turn-audit"), connector_event(), tool_call("git status", str(isolated_env.repo))
+    )
+    code, stdout, stderr, _output = run_audit(isolated_env, tmp_path, records)
+
+    assert code == 33, (stdout, stderr)
+    assert "ESCALATION BAD" in stdout
+    assert f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}\n" in stdout
+    assert "connector calls: 1\n" in stdout
+
+
+def test_connector_facts_survive_a_later_log_error(isolated_env: IsolatedEnvironment, tmp_path: Path) -> None:
+    records = [
+        task_started("turn-audit"),
+        connector_event(),
+        tool_input('"mcp__example_server__other_tool"'),
+        tool_call("git status", str(isolated_env.repo)),
+    ]
+    log_text = "".join(f"{json.dumps(item)}\n" for item in records) + "{not JSON}\n"
+    code, stdout, stderr, output = run_audit(isolated_env, tmp_path, [], log_text=log_text)
+
+    assert code == 41, (stdout, stderr)
+    assert "ESCALATION BAD" in stdout
+    assert stdout.splitlines()[-3:-1] == [
+        f"CONNECTOR CALL at line 2: {EXAMPLE_CONNECTOR}",
+        "CONNECTOR MENTION at line 3: mcp__example_server__other_tool",
+    ]
+    assert stdout.splitlines()[-1].startswith("LOG ERROR: ")
+    assert stdout.count("LOG ERROR: ") == 1
+    assert "connector calls:" not in stdout
+    assert not (output / "final-reply.md").exists()
+    assert not (output / "result.json").exists()
+
+
 def test_template_literal_cannot_hide_real_forbidden_escalation(
     isolated_env: IsolatedEnvironment,
     tmp_path: Path,
