@@ -22,9 +22,11 @@ negative probes in the turn directory. Probes must reject a changed workdir,
 options, command spelling, chaining, repetition and another repository.
 
 **4. Rules.** The exception authorizes only the complete command above in
-`<repository>` for this turn; it authorizes no network or implicit follow-up.
+`<repository>` for this turn, with no implicit follow-up.
 It never disables the audit's shell-safety checks. All ordinary escalation
 and stop rules still apply.
+
+No network of any kind, read-only use included: no Git remote command, no connector or app tool (`mcp__…`), no web access; the remote's state is the driver's to verify.
 
 **5. Final message.** Return exactly one JSON object matching
 `<pinned-tools>/schemas/implementation-result-v1.json`, for `<work-item>`

@@ -20,9 +20,11 @@ checks. Name exact test nodes and expected failure kinds when known.
 **4. Rules.** Limit reads and writes explicitly and include the result
 path in the write scope. Unless this brief says
 otherwise, escalation is only `git add` and `git commit`, in `<repository>`;
-there is no amend, history operation, tag, push, fetch, clone or network.
+there is no amend, history operation or tag.
 Commit messages use a file and the required co-author trailer. Stop on an
 incident; request the person's decision for scope, priority or release.
+
+No network of any kind, read-only use included: no Git remote command, no connector or app tool (`mcp__…`), no web access; the remote's state is the driver's to verify.
 
 **5. Final message.** Write exactly one JSON object matching
 `<pinned-tools>/schemas/implementation-result-v1.json` to `<result-path>`.

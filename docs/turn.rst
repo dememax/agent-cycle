@@ -105,6 +105,10 @@ The reusable sources are:
 - ``templates/exact-exception-brief.md`` when the person has authorized one
   complete command outside the ordinary allowlist.
 
+Every template's rules forbid network use, including read-only requests
+through Git, connector or app tools, and the web. The driver verifies
+remote state.
+
 The files carry repository copyright comments. When materializing
 ``prompt.md``, copy from the ``[S0 DRIVER: ...]`` marker, substitute every
 angle-bracket placeholder and remove no required section. Implementation and
