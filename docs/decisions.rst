@@ -136,7 +136,7 @@ decisions remain with the downstream project.
        result source again.
    * - RUFF-17
      - The cycle's maintained repositories pin and validate with the host's
-       Ruff 0.17.3 after a coordinated compatibility review.
+       Ruff 0.17.7 after a coordinated compatibility review.
      - active
      - A supported Ruff or host-toolchain change is proposed and reviewed.
    * - RENEWAL/D2

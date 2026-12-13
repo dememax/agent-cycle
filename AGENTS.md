@@ -76,7 +76,7 @@ Development and validation use these versions:
 | Component | Version | Installation source | Verification command |
 |---|---:|---|---|
 | Python | 3.14.10 | system distribution | `python3.14 --version` |
-| Ruff | 0.17.3 | Python Package Index | `ruff --version` |
+| Ruff | 0.17.7 | Python Package Index | `ruff --version` |
 | mypy | 2.4.1 | Python Package Index | `mypy --version` |
 | pytest | 9.2.0 | Python Package Index | `python3.14 -m pytest --version` |
 | Sphinx | 9.2.0 | Python Package Index | `python3.14 -c 'import sphinx; print(sphinx.__version__)'` |
